@@ -30,6 +30,7 @@ fn model_groups_keep_client_references_and_check_each_tag() {
     struct Pages;
     impl Renderer for Pages {
         fn uses_model_group(&self, template: &str) -> bool {
+            assert!(template.ends_with(".ssp"), "unexpected page: {template}");
             template != "client.ssp"
         }
 
@@ -50,6 +51,8 @@ fn model_groups_keep_client_references_and_check_each_tag() {
          "binding":{"type":"model","groupBy":"all","filters":["untagged"]}},
         {"id":"models","template":"models.ssp","artifactKind":"src","outputPath":"{{tagName}}",
          "binding":{"type":"model","groupBy":"tag"}},
+        {"id":"helper","template":"helper.rs","artifactKind":"src","outputPath":"helper",
+         "binding":{"type":"model","groupBy":"all","filters":["tagged"]}},
         {"id":"service","template":"service.ssp","artifactKind":"src","outputPath":"service",
          "binding":{"type":"service"}}
     ]}"#;
@@ -57,6 +60,7 @@ fn model_groups_keep_client_references_and_check_each_tag() {
         language: "rust",
         asset: |path| match path {
             "rust/src/http/client/outputs.json" => Some(DECK),
+            "rust/src/http/client/helper.rs" => Some(b"// helper"),
             "rust/src/http/models/outputs.json" => Some(b"{}"),
             _ => None,
         },
@@ -74,6 +78,7 @@ fn model_groups_keep_client_references_and_check_each_tag() {
         format!("{INPUT},{OUTPUT}").as_bytes()
     );
     assert_eq!(files[Path::new("src/input")], INPUT.as_bytes());
+    assert_eq!(files[Path::new("src/helper")], b"// helper");
     let info = inspect(backend, &model, &config, root, "src/client").unwrap();
     assert_eq!(info[0]["values"]["models"].as_array().unwrap().len(), 2);
 

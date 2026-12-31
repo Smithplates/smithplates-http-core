@@ -190,7 +190,7 @@ impl Target<'_> {
 fn scope_models(renderer: &dyn crate::Renderer, artifact: &Artifact, group: &mut Group<'_>) {
     if artifact.binding.kind == "model"
         && group.members.is_some()
-        && !matches!(artifact.source, Source::Template(_))
+        && matches!(artifact.source, Source::Bundled)
         && !renderer.uses_model_group(&artifact.template)
     {
         group.members = None;
