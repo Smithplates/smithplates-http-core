@@ -23,7 +23,7 @@ description = "Shared Smithy HTTP validation, binding metadata and generation pl
 
 [dependencies]
 smithplates-http-traits = { path = "traits", version = "0.1.0" }
-smithplates-codegen-core = { git = "https://github.com/Smithplates/smithplates-codegen-core.git", rev = "04f21b26d62fc2afb1b004db53d2ec7bda6b12f9" }
+smithplates-codegen-core = { git = "https://github.com/Smithplates/smithplates-codegen-core.git", rev = "4831cfdf6cab910e8b1ba400a96d2c80c0c13d4d" }
 serde_json = { version = "1", features = ["arbitrary_precision", "preserve_order"] }
 
 [dev-dependencies]
