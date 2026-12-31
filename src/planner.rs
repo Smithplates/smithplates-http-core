@@ -125,13 +125,11 @@ impl Target<'_> {
                 if !target.is_object() {
                     continue;
                 }
-                let client_bindings = language == "rust"
-                    && role == "client"
-                    && (target["bindingsOnly"] == true || target["httpLibrary"] == "ureq");
-                let outputs = deck::compose(self, entry, role, emit_models && !client_bindings)?;
-                let bundled = target["templateDirectory"]
-                    .as_str()
-                    .is_none_or(|d| d.starts_with("classpath:"));
+                let deck::Selection {
+                    outputs,
+                    bundled,
+                    validate_renderer,
+                } = deck::select(self, entry, role, emit_models)?;
                 if bundled {
                     emit_models = false;
                 }
@@ -151,7 +149,7 @@ impl Target<'_> {
                     section,
                     target,
                 };
-                if bundled && let Some(backend) = self.backend {
+                if validate_renderer && let Some(backend) = self.backend {
                     let renderer = (backend.renderer)(model);
                     for service in &selected {
                         let package = plan.package(namespace(&service.id));

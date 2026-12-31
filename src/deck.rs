@@ -2,7 +2,7 @@
 use crate::{Lookup, planner::Target, settings};
 use serde_json::Value;
 pub use smithplates_codegen_core::deck::*;
-use std::path::Path;
+use std::{collections::BTreeSet, path::Path};
 
 fn variants(target: &Value, key: &str) -> Vec<String> {
     let mut keys = vec![];
@@ -46,6 +46,25 @@ pub fn compose(
     role: &str,
     emit_models: bool,
 ) -> Result<Vec<Artifact>, String> {
+    Ok(select(context, entry, role, emit_models)?.outputs)
+}
+
+pub(crate) struct Selection {
+    pub outputs: Vec<Artifact>,
+    pub bundled: bool,
+    pub validate_renderer: bool,
+}
+
+fn rust_client(dir: &Directory) -> bool {
+    matches!(dir, Directory::Builtin(path, _) if path == "rust/src/http/client")
+}
+
+pub(crate) fn select(
+    context: &Target<'_>,
+    entry: &Value,
+    role: &str,
+    emit_models: bool,
+) -> Result<Selection, String> {
     let Target {
         language,
         settings,
@@ -62,7 +81,22 @@ pub fn compose(
         external,
         asset,
     )?;
-    let deck = dir.load()?;
+    // Keep the public classpath deck's shared runtime available to other decks.
+    // Only the bundled GET clients replace it with their own set of outputs.
+    let bundled = matches!(dir, Directory::Builtin(..));
+    let get_only = language == "rust"
+        && role == "client"
+        && rust_client(&dir)
+        && (target["bindingsOnly"] == true || target["httpLibrary"] == "ureq");
+    let load = |dir: &Directory| {
+        if get_only && rust_client(dir) {
+            let bytes = asset("rust/src/http/client/get.json").ok_or("missing Rust GET deck")?;
+            serde_json::from_slice(bytes).map_err(|e| format!("get.json: {e}"))
+        } else {
+            dir.load()
+        }
+    };
+    let deck = load(&dir)?;
     let field = if role == "client" {
         "httpLibrary"
     } else {
@@ -75,13 +109,19 @@ pub fn compose(
     };
     let keys = key.map_or_else(Vec::new, |key| variants(target, key));
     let mut outputs = deck.expand(&dir, role, &keys, true)?;
-    if emit_models && matches!(dir, Directory::Builtin(..)) {
+    if emit_models && !get_only && bundled {
         let models = Directory::Builtin(format!("{language}/src/http/models"), asset);
         outputs.extend(models.load()?.expand(&models, "models", &keys, false)?);
     }
+    let mut external_ids = BTreeSet::new();
     if let Some(path) = target["additionalTemplatesDirectory"].as_str() {
         let extra = Directory::locate(path, root, external, asset)?;
-        outputs.extend(extra.load()?.expand(&extra, role, &keys, false)?);
+        let added = load(&extra)?.expand(&extra, role, &keys, false)?;
+        // Both bundled and external directories can supply verbatim copies.
+        if matches!(extra, Directory::External(_)) {
+            external_ids.extend(added.iter().map(|a| a.id.clone()));
+        }
+        outputs.extend(added);
     }
     if settings::instrumented(settings, role) {
         let telemetry = Directory::Builtin("python/src/telemetry".into(), asset);
@@ -91,8 +131,63 @@ pub fn compose(
         };
         outputs.extend(telemetry.load()?.expand(&telemetry, role, &signals, true)?);
     }
-    resolve(outputs, entry, |artifact, original| {
+    let outputs = resolve(outputs, entry, |artifact, original| {
         (context.check_override)(artifact, original)?;
         Ok(include(settings, original))
+    })?;
+    let validate_renderer =
+        bundled && (outputs.is_empty() || outputs.iter().any(|a| !external_ids.contains(&a.id)));
+    Ok(Selection {
+        outputs,
+        bundled,
+        validate_renderer,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn renderer_validation_follows_the_final_deck_after_overrides_and_selection() {
+        let root = tempfile::tempdir().unwrap();
+        let settings = json!({"enableExternalTemplates":true,
+            "http":{"client":{"additionalTemplatesDirectory":"."}}});
+        let context = Target {
+            model: &Value::Null,
+            language: "sample",
+            settings: &settings,
+            root: root.path(),
+            backend: None,
+            asset: |path| {
+                match path {
+                "sample/src/http/client/outputs.json" => Some(br#"{"shared":[
+                    {"id":"client","artifactKind":"src","template":"client.ssp","outputPath":"client","binding":{"type":"service"}},
+                    {"id":"runtime","artifactKind":"src","template":"runtime.rs","outputPath":"runtime","binding":{"type":"once"}}
+                ]}"#),
+                "sample/src/http/client/runtime.rs" => Some(b"runtime"),
+                _ => None,
+            }
+            },
+            http_page: |_| None,
+            check_override: |_, _| Ok(()),
+        };
+        let extra = json!({"shared":[
+            {"id":"middle","artifactKind":"src","overrides":"client","type":"static","filePath":"copy","copyToPath":"client"},
+            {"id":"final","artifactKind":"src","overrides":"middle","type":"static","filePath":"copy","copyToPath":"client"}
+        ]});
+        std::fs::write(root.path().join("outputs.json"), extra.to_string()).unwrap();
+        std::fs::write(root.path().join("copy"), "client").unwrap();
+        let selection = |targets: Value| {
+            select(&context, &json!({"targets":targets}), "client", false).unwrap()
+        };
+        let custom = selection(json!(["client"]));
+        assert_eq!(custom.outputs.len(), 1);
+        assert_eq!(custom.outputs[0].id, "final");
+        assert!(!custom.validate_renderer);
+        assert!(selection(json!(["runtime"])).validate_renderer);
+        assert!(selection(json!(["client", "runtime"])).validate_renderer);
+        assert!(selection(json!(["models"])).validate_renderer);
+    }
 }

@@ -26,7 +26,8 @@ pub struct Backend {
 /// Render a bundled template after selection, validation and path checks.
 pub trait Renderer {
     /// Check one selected service before dispatch, even for inspection or copied
-    /// resources. The view contains the whole group and no template or variant.
+    /// resources. Skip groups replaced entirely by external outputs. The view
+    /// contains the whole group and no template or variant.
     fn validate(&self, _view: &View<'_>, _programs: &external::Programs<'_>) -> Result<(), String> {
         Ok(())
     }
