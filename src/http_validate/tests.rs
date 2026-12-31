@@ -525,6 +525,27 @@ fn python_name_collisions_and_inherited_defaults() {
 }
 
 #[test]
+fn websocket_clients_check_multipart_inputs_without_rest_response_rules() {
+    let mut m = api();
+    m["shapes"][OP]["traits"][SOCKET] = json!({});
+    m["shapes"][OUTPUT]["members"] = json!({
+        "root":{"target":"smithy.api#String","traits":{"smithplates.codegen.http#jsonRoot":{}}},
+        "extra":{"target":"smithy.api#Integer"}
+    });
+    m["shapes"][INPUT]["members"] = json!({
+        "data":{"target":"smithy.api#Blob","traits":{
+            (PAYLOAD):{},(REQUIRED):{},"smithplates.codegen.http#multipartFile":"file"
+        }}
+    });
+    reject(&m, "required string route member 'file'");
+    m["shapes"][INPUT]["members"]["file"] =
+        json!({"target":"smithy.api#String","traits":{(REQUIRED):{},(QUERY):"file"}});
+    python(&m).unwrap();
+    m["shapes"][INPUT]["members"]["data"]["target"] = json!("smithy.api#String");
+    reject(&m, "requires a non-streaming blob payload");
+}
+
+#[test]
 fn json_root_multipart_and_nested_timestamp_checks() {
     let mut m = signed();
     m["shapes"][INPUT]["members"]["data"]["traits"] = json!({
