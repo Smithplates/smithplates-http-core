@@ -33,8 +33,10 @@ pub trait Renderer {
 
     /// Check one selected service before dispatch, even for inspection or copied
     /// resources. Skip groups replaced entirely by external outputs. The view
-    /// contains the whole group with no template. Rust GET pages and their
-    /// runtime use `bindings` or `ureq.sync`. Other pages use an empty variant.
+    /// contains the selected service with no template. A grouped model page
+    /// uses its filtered models when no other output needs the full service.
+    /// Rust GET pages and their runtime use `bindings` or `ureq.sync`.
+    /// Other pages use an empty variant.
     fn validate(&self, _view: &View<'_>, _programs: &external::Programs<'_>) -> Result<(), String> {
         Ok(())
     }

@@ -3,6 +3,7 @@ use crate::{Lookup, Renderer, planner::Target, settings};
 use serde_json::Value;
 pub use smithplates_codegen_core::deck::*;
 use std::{
+    cell::RefCell,
     collections::{BTreeMap, BTreeSet},
     path::Path,
 };
@@ -57,6 +58,8 @@ pub(crate) struct Selection {
     pub outputs: Vec<Artifact>,
     pub bundled: bool,
     pub renderer_variants: BTreeSet<&'static str>,
+    /// Output index and renderer for each independently named model group.
+    pub grouped_models: Vec<(usize, &'static str)>,
 }
 
 fn client_deck(
@@ -176,25 +179,39 @@ pub(crate) fn select(
         };
         outputs.extend(telemetry.load()?.expand(&telemetry, role, &signals, true)?);
     }
+    // The resolver visits surviving overrides before applying target filters.
+    // An empty selection still checks those renderers, never a replaced one.
+    let surviving = RefCell::new(BTreeSet::new());
     let outputs = resolve(outputs, entry, |artifact, original| {
         (context.check_override)(artifact, original)?;
-        Ok(include(settings, original))
+        let enabled = include(settings, original);
+        if enabled && let Some(&variant) = renderer_ids.get(&artifact.id) {
+            surviving.borrow_mut().insert(variant);
+        }
+        Ok(enabled)
     })?;
-    let renderer_variants = if outputs.is_empty() {
-        (bundled || !renderer_ids.is_empty())
-            .then_some(client.unwrap_or_default())
-            .into_iter()
-            .collect()
-    } else {
-        outputs
-            .iter()
-            .filter_map(|a| renderer_ids.get(&a.id).copied())
-            .collect()
-    };
+    let mut renderer_variants = BTreeSet::new();
+    let mut grouped_models = Vec::new();
+    for (index, artifact) in outputs.iter().enumerate() {
+        let Some(&variant) = renderer_ids.get(&artifact.id) else {
+            continue;
+        };
+        if artifact.binding.kind == "model"
+            && matches!(artifact.binding.group_by.as_deref(), Some("all" | "tag"))
+        {
+            grouped_models.push((index, variant));
+        } else {
+            renderer_variants.insert(variant);
+        }
+    }
+    if outputs.is_empty() {
+        renderer_variants = surviving.into_inner();
+    }
     Ok(Selection {
         outputs,
         bundled,
         renderer_variants,
+        grouped_models,
     })
 }
 
@@ -397,5 +414,14 @@ mod tests {
         ] {
             assert_eq!(selection(targets).renderer_variants, BTreeSet::from([""]));
         }
+        let mut all = extra;
+        all["shared"].as_array_mut().unwrap().push(json!({
+            "id":"replacement","artifactKind":"src","overrides":"runtime","type":"static",
+            "filePath":"copy","copyToPath":"runtime"
+        }));
+        std::fs::write(root.path().join("outputs.json"), all.to_string()).unwrap();
+        let empty = selection(json!(["models"]));
+        assert!(empty.outputs.is_empty());
+        assert!(empty.renderer_variants.is_empty());
     }
 }

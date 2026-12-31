@@ -130,6 +130,7 @@ impl Target<'_> {
                     outputs,
                     bundled,
                     renderer_variants,
+                    grouped_models,
                 } = deck::select(self, entry, role, emit_models, renderer.as_deref())?;
                 if bundled {
                     emit_models = false;
@@ -150,18 +151,33 @@ impl Target<'_> {
                     section,
                     target,
                 };
-                if !renderer_variants.is_empty()
-                    && let Some(renderer) = &renderer
-                {
-                    for service in &selected {
+                if let Some(renderer) = &renderer {
+                    let validate = |service: &Service, models: &[String], variant: &str| {
                         let package = plan.package(namespace(&service.id));
                         let mut view = plan.view(service, &package);
                         view.role = role;
+                        view.models = models;
+                        view.variant = variant;
+                        renderer
+                            .validate(&view, programs)
+                            .map_err(|e| format!("{language}.http.outputs[{index}] {role}: {e}"))
+                    };
+                    for service in &selected {
                         for &variant in &renderer_variants {
-                            view.variant = variant;
-                            renderer.validate(&view, programs).map_err(|e| {
-                                format!("{language}.http.outputs[{index}] {role}: {e}")
-                            })?;
+                            validate(service, &models, variant)?;
+                        }
+                    }
+                    for (output, variant) in grouped_models {
+                        if renderer_variants.contains(variant) {
+                            continue;
+                        }
+                        // Use the same namespace and binding filters as job_view.
+                        for group in plan.expand(&outputs[output]) {
+                            validate(
+                                group.service,
+                                group.members.as_deref().unwrap_or(&models),
+                                variant,
+                            )?;
                         }
                     }
                 }

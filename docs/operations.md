@@ -108,8 +108,12 @@ An external deck can append `classpath:rust/src/http/client` to select
 the same client. Renderer checks apply to surviving outputs of that
 client, including runtime-only selections. A custom key named `bindings`
 or `ureq.sync` alone still imports the shared reqwest files. Rendering
-`models.rs` requires reqwest checks. Copying `http_problem.rs` by itself
-requires no client. Whole-service checks precede overrides.
+`models.rs` requires reqwest checks. A model-only output checks names
+within its selected namespaces. Copying `http_problem.rs` by itself
+requires no client. Whole-service checks precede overrides. When the
+reqwest deck has overrides, the renderer checks the GET contract for
+document responses after selection. A fully replaced client can handle
+its own document responses.
 
 `client.bindingsOnly: true` selects the internal `bindings` variant.
 `client.httpLibrary: "ureq"` with `client.mode: "sync"` selects `ureq.sync`.

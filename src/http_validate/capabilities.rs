@@ -8,6 +8,7 @@ struct Target<'a> {
     rest_auth: bool,
     python: bool,
     payloads: Payloads,
+    defer_reqwest_payloads: bool,
     tracing: bool,
 }
 
@@ -81,6 +82,7 @@ impl<'a> Target<'a> {
             rest_auth,
             python,
             payloads,
+            defer_reqwest_payloads: false,
             tracing,
         })
     }
@@ -196,8 +198,12 @@ impl<'a> Target<'a> {
                 "blob response on '{name}' cannot be combined with dynamic response headers"
             ));
         }
+        // A replacement can handle its own document response. In that case
+        // the planner checks the GET contract on surviving reqwest outputs.
         if self.payloads == Payloads::RustGet
-            || (self.payloads == Payloads::Reqwest && op.response.payload().is_some())
+            || (self.payloads == Payloads::Reqwest
+                && (!self.defer_reqwest_payloads || binary)
+                && op.response.payload().is_some())
         {
             rust_get(op, self.payloads == Payloads::Reqwest)?;
         }
@@ -307,11 +313,21 @@ pub(super) fn check(
         .iter()
         .flatten()
         .any(|op| op.auth.authenticated() || op.request.signed().is_some());
-    let targets = ["server", "client"]
+    let mut targets = ["server", "client"]
         .into_iter()
         .filter(|role| http[*role].is_object())
         .map(|role| Target::new(language, settings, role, protected, root, asset))
         .collect::<Result<Vec<_>, _>>()?;
+    if !protected
+        && let Some(reqwest) = targets.iter_mut().find(|t| t.payloads == Payloads::Reqwest)
+        && groups
+            .iter()
+            .flatten()
+            .any(|op| op.response.payload().is_some() && !op.response.blob())
+    {
+        reqwest.defer_reqwest_payloads =
+            crate::deck::has_overrides(settings, &http["client"], "reqwest", root, asset)?;
+    }
     let python = targets
         .iter()
         .any(|t| t.python)
