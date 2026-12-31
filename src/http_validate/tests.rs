@@ -417,6 +417,42 @@ fn unimplemented_wire_locations_are_never_document_fields() {
 }
 
 #[test]
+fn reqwest_overrides_can_handle_custom_wire_locations() {
+    const DECK: &[u8] = br#"{"shared":[{
+        "id":"custom","overrides":"rust.http.client","artifactKind":"src",
+        "template":"custom.txt","outputPath":"client.rs","binding":{"type":"service"}
+    }]}"#;
+    let mut model = api();
+    model["shapes"][OUTPUT]["members"] = json!({
+        "status":{"target":"smithy.api#Integer","traits":{"smithy.api#httpResponseCode":{}}}
+    });
+    let services = model::services(&model, model::HTTP).unwrap();
+    let check = |config: &Value| {
+        plan(
+            &model,
+            API,
+            &services[0].operations,
+            "rust",
+            config,
+            Path::new("."),
+            |key| (key == "extra/outputs.json").then_some(DECK),
+        )
+    };
+    let error = check(&json!({"http":{"client":{}}})).unwrap_err();
+    assert!(
+        error.contains("unsupported @smithy.api#httpResponseCode"),
+        "{error}"
+    );
+    let plan =
+        check(&json!({"http":{"client":{"additionalTemplatesDirectory":"classpath:extra"}}}))
+            .unwrap();
+    assert_eq!(
+        plan.operations[0].response.members[0].binding,
+        Binding::Other("smithy.api#httpResponseCode")
+    );
+}
+
+#[test]
 fn typescript_checks_statuses_after_merging_error_scopes() {
     for client in ["axios", "fetch"] {
         let config = json!({"http":{"client":{"httpLibrary":client}}});
