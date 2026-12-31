@@ -23,8 +23,22 @@ pub struct Backend {
     pub renderer: for<'a> fn(&'a Value) -> Box<dyn Renderer + 'a>,
 }
 
+/// Provider-owned telemetry deck selected for one active HTTP side.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TelemetryDeck {
+    /// Builtin resource directory containing `outputs.json` and provider helpers.
+    pub directory: &'static str,
+    /// Ordered variant keys from the provider deck to expand.
+    pub signals: &'static [&'static str],
+}
+
 /// Render a bundled template after selection, validation and path checks.
 pub trait Renderer {
+    /// Supply the provider-owned telemetry deck for one HTTP role when active.
+    fn telemetry(&self, _settings: &Value, _role: &str) -> Option<TelemetryDeck> {
+        None
+    }
+
     /// Supply a provider-specific naming strategy for the projection.
     fn strategy(&self, _model: &Value) -> Result<Option<Strategy>, String> {
         Ok(None)

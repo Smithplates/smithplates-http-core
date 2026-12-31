@@ -10,6 +10,7 @@ pub const HTTP: Feature = Feature {
     missing: "an HTTP generator",
     normalize: Some(http),
     check_locations: None,
+    check_locations_with_context: None,
 };
 
 const UNAVAILABLE_SQL: Feature = Feature {
@@ -17,6 +18,7 @@ const UNAVAILABLE_SQL: Feature = Feature {
     missing: "a SQL generator",
     normalize: None,
     check_locations: None,
+    check_locations_with_context: None,
 };
 
 const FEATURES: &[Feature] = &[UNAVAILABLE_SQL, HTTP];
@@ -30,6 +32,7 @@ pub const RULES: LanguageRules = LanguageRules {
         "openTelemetry",
         "smithplates.openTelemetry must be under smithplates.python",
     )],
+    context: None,
 };
 
 pub fn normalize(settings: &Value) -> Result<Value, String> {
