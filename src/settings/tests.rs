@@ -42,6 +42,28 @@ fn rust_rejects_conflicting_and_internal_variants() {
 }
 
 #[test]
+fn python_selects_sync_through_mode_only_for_the_bundled_deck() {
+    for library in ["httpx", "httpx2"] {
+        let variant = format!("{library}.sync");
+        let mut settings = json!({"python":{"http":{
+            "client":{"httpLibrary":variant},
+            "outputs":[{"sourceOutputDir":"src","targets":["models"]}]
+        }}});
+        let error = normalize(&settings).unwrap_err();
+        assert!(
+            error.contains(&format!("httpLibrary '{library}' and mode 'sync'")),
+            "{error}"
+        );
+        settings["python"]["http"]["client"] = json!({"httpLibrary":library,"mode":"sync"});
+        normalize(&settings).unwrap();
+        settings["python"]["enableExternalTemplates"] = true.into();
+        settings["python"]["http"]["client"] =
+            json!({"httpLibrary":variant,"templateDirectory":"custom"});
+        normalize(&settings).unwrap();
+    }
+}
+
+#[test]
 fn reject_mixed_features_in_a_standalone_provider() {
     let mixed = json!({"python":{"http":{"client":{}, "outputs":[{
         "sourceOutputDir":"src","testOutputDir":"tests"

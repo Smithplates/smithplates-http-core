@@ -181,6 +181,15 @@ fn client(language: &mut Language<'_>, path: &str, client: &mut Value) {
         client["httpLibrary"] = default.into();
     }
     let key = client["httpLibrary"].as_str().unwrap();
+    if language.id == "python"
+        && let Some(library) = key.strip_suffix(".sync")
+        && variants.contains(&key)
+    {
+        language.errors.push(format!(
+            "{path}.httpLibrary: '{key}' is a deck variant; use httpLibrary '{library}' and mode 'sync'"
+        ));
+        return;
+    }
     if language.id == "rust" && !matches!(key, "reqwest" | "ureq") {
         language.errors.push(format!(
             "{path}.httpLibrary: unknown deck variant '{key}' (expected reqwest or ureq)"
