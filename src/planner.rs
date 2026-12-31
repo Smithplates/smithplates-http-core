@@ -120,24 +120,17 @@ impl Target<'_> {
             }
             let models = model::reachable(model, &selected)?;
             let aliases = aliases(model, &selected, &models)?;
-            let mut emit_models = true;
-            for role in ["server", "client"] {
-                let target = &section[role];
-                if !target.is_object() {
-                    continue;
-                }
+            let roles = deck::select_entry(self, entry, renderer.as_deref())?;
+            if selected.is_empty() {
+                continue;
+            }
+            for (role, selection) in roles {
                 let deck::Selection {
                     outputs,
-                    bundled,
                     renderer_variants,
                     grouped_models,
-                } = deck::select(self, entry, role, emit_models, renderer.as_deref())?;
-                if bundled {
-                    emit_models = false;
-                }
-                if selected.is_empty() {
-                    continue;
-                }
+                    ..
+                } = selection;
                 let plan = Plan {
                     model,
                     settings,
@@ -149,7 +142,7 @@ impl Target<'_> {
                     root,
                     strategy,
                     section,
-                    target,
+                    target: &section[role],
                 };
                 if let Some(renderer) = &renderer {
                     let validate = |service: &Service, models: &[String], variant: &str| {

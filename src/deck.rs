@@ -56,10 +56,35 @@ pub fn compose(
 
 pub(crate) struct Selection {
     pub outputs: Vec<Artifact>,
-    pub bundled: bool,
+    bundled: bool,
     pub renderer_variants: BTreeSet<&'static str>,
     /// Output index and renderer for each independently named model group.
     pub grouped_models: Vec<(usize, &'static str)>,
+}
+
+pub(crate) fn select_entry(
+    context: &Target<'_>,
+    entry: &Value,
+    renderer: Option<&dyn Renderer>,
+) -> Result<Vec<(&'static str, Selection)>, String> {
+    let mut roles = Vec::new();
+    let mut emit_models = true;
+    for role in ["server", "client"] {
+        if !context.settings["http"][role].is_object() {
+            continue;
+        }
+        let selection = select(context, entry, role, emit_models, renderer)?;
+        if selection.bundled {
+            emit_models = false;
+        }
+        roles.push((role, selection));
+    }
+    // An empty role cannot impose its unfiltered checks on the other role.
+    // Keep fallback validation only when the entire entry selects nothing.
+    if roles.iter().any(|(_, side)| !side.outputs.is_empty()) {
+        roles.retain(|(_, side)| !side.outputs.is_empty());
+    }
+    Ok(roles)
 }
 
 fn client_deck(
@@ -78,7 +103,7 @@ fn client_deck(
     Ok((deck, None))
 }
 
-pub(crate) fn select(
+fn select(
     context: &Target<'_>,
     entry: &Value,
     role: &str,
@@ -368,6 +393,49 @@ mod tests {
         let custom = choose(&settings, json!(["models"]));
         assert_eq!(custom.outputs.len(), 1);
         assert_eq!(custom.renderer_variants, BTreeSet::from([""]));
+    }
+
+    #[test]
+    fn empty_role_only_checks_renderers_when_the_entire_entry_is_empty() {
+        const MODELS: &[u8] = br#"{"shared":[{
+            "id":"models","artifactKind":"src","template":"models.ssp",
+            "outputPath":"models","binding":{"type":"model","groupBy":"all"}
+        }]}"#;
+        const CLIENT: &[u8] = br#"{"shared":[{
+            "id":"client","artifactKind":"src","template":"client.ssp",
+            "outputPath":"client","binding":{"type":"service"}
+        }]}"#;
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("outputs.json"), "{}").unwrap();
+        let settings = json!({"enableExternalTemplates":true,"http":{
+            "server":{"templateDirectory":".","additionalTemplatesDirectory":"classpath:models"},
+            "client":{"templateDirectory":".","additionalTemplatesDirectory":"classpath:client"}
+        }});
+        let context = Target {
+            model: &Value::Null,
+            language: "sample",
+            settings: &settings,
+            root: root.path(),
+            backend: None,
+            asset: |path| match path {
+                "models/outputs.json" => Some(MODELS),
+                "client/outputs.json" => Some(CLIENT),
+                _ => None,
+            },
+            http_page: |_| None,
+            check_override: |_, _| Ok(()),
+        };
+        let choose = |target| select_entry(&context, &json!({"targets":[target]}), None).unwrap();
+        let models = choose("models");
+        assert!(matches!(models.as_slice(), [("server", side)] if side.grouped_models.len() == 1));
+        let client = choose("client");
+        assert!(matches!(client.as_slice(), [("client", side)] if side.outputs.len() == 1));
+        let empty = choose("runtime");
+        assert_eq!(empty.len(), 2);
+        for (_, side) in empty {
+            assert!(side.outputs.is_empty());
+            assert_eq!(side.renderer_variants, BTreeSet::from([""]));
+        }
     }
 
     #[test]

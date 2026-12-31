@@ -40,8 +40,10 @@ templates). `validate` runs the checks without classpath assets and returns
 Invalid service contracts fail even outside the selected tags. Target checks
 run for each selected group, including model-only and runtime-only outputs.
 The planner also runs `Renderer::validate` on each selected service for
-bundled decks, before inspection, copying or rendering. Replacement filesystem
-decks supply their own rendering rules.
+bundled decks, before inspection, copying or rendering. Only roles that
+contribute selected outputs run renderer checks. If neither role contributes
+an output, the planner still checks the surviving bundled renderers.
+Replacement filesystem decks supply their own rendering rules.
 
 In a renderer, `programs.operation(service_id, operation_id)` looks up the
 checked `Operation` by **both** absolute IDs. A shared operation can inherit
