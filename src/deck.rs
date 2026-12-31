@@ -120,7 +120,9 @@ pub(crate) fn select(
     };
     let (deck, primary) = client_deck(&dir, deck, get_variant)?;
     let mut outputs = deck.expand(&dir, role, &keys, true)?;
-    if emit_models && primary.is_empty() && bundled {
+    // GET clients do not need implicit models. The primary may itself be
+    // the models deck when the client is appended.
+    if emit_models && get_variant.is_none() && bundled {
         let models = Directory::Builtin(format!("{language}/src/http/models"), asset);
         outputs.extend(models.load()?.expand(&models, "models", &keys, false)?);
     }
@@ -245,6 +247,15 @@ mod tests {
         assert_eq!(models.renderer_variants, BTreeSet::from([""]));
         let both = choose(&settings, json!(["client", "models"]));
         assert_eq!(both.renderer_variants, BTreeSet::from(["", "ureq.sync"]));
+
+        settings["http"]["client"]["templateDirectory"] = "classpath:rust/src/http/models/".into();
+        settings["http"]["client"]["additionalTemplatesDirectory"] =
+            "classpath:rust/src/http/client".into();
+        let client = choose(&settings, json!(["client"]));
+        assert_eq!(client.outputs[0].id, "sync");
+        assert_eq!(client.renderer_variants, BTreeSet::from(["ureq.sync"]));
+        let reversed = choose(&settings, json!(["client", "models"]));
+        assert_eq!(reversed.renderer_variants, both.renderer_variants);
     }
 
     #[test]
