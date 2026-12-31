@@ -106,10 +106,10 @@ reports the extra `@emptySuccess` trait separately from the primary status.
 The bundled Rust GET clients load `rust/src/http/client/get.json`.
 An external deck can append `classpath:rust/src/http/client` to select
 the same client. Renderer checks apply to surviving outputs of that
-client, including runtime-only selections. The bundled models deck uses
-reqwest checks even when a custom variant is named `bindings`. A custom
-variant that imports only shared files keeps its own naming rules.
-Whole-service checks precede overrides.
+client, including runtime-only selections. A custom key named `bindings`
+or `ureq.sync` alone still imports the shared reqwest files. Rendering
+`models.rs` requires reqwest checks. Copying `http_problem.rs` by itself
+requires no client. Whole-service checks precede overrides.
 
 `client.bindingsOnly: true` selects the internal `bindings` variant.
 `client.httpLibrary: "ureq"` with `client.mode: "sync"` selects `ureq.sync`.

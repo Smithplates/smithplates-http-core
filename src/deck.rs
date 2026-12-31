@@ -109,54 +109,48 @@ pub(crate) fn select(
         None => deck.default_key(role)?,
     };
     let keys = key.map_or_else(Vec::new, |key| variants(target, key));
-    // Resolve defaults before choosing the GET deck. Other variants may use
-    // just the shared files from the public Rust client classpath.
-    let get_variant = if language == "rust" && role == "client" {
-        ["bindings", "ureq.sync"]
-            .into_iter()
-            .find(|v| keys.iter().any(|key| key == v))
-    } else {
-        None
+    // A custom deck can use either internal variant name as its own key.
+    // Only the public selectors opt in to the bundled GET client.
+    let get_variant = match (language, role, key) {
+        ("rust", "client", _) if target["bindingsOnly"] == true => Some("bindings"),
+        ("rust", "client", Some("ureq")) if target["mode"] == "sync" => Some("ureq.sync"),
+        _ => None,
+    };
+    let models_path = format!("{language}/src/http/models");
+    let is_models = |dir: &Directory| matches!(dir, Directory::Builtin(p, _) if *p == models_path);
+    // Track deck ownership before resolving overrides. A shared model file
+    // such as http_problem.rs has no transport requirements of its own.
+    let mut renderer_ids = BTreeMap::new();
+    let mut track = |dir: &Directory, artifacts: &[Artifact], variant: Option<&'static str>| {
+        for a in artifacts {
+            if !is_models(dir) || matches!(a.source, Source::Bundled) {
+                renderer_ids.insert(a.id.clone(), variant.unwrap_or_default());
+            }
+        }
     };
     let (deck, primary) = client_deck(&dir, deck, get_variant)?;
     let mut outputs = deck.expand(&dir, role, &keys, true)?;
+    if bundled {
+        track(&dir, &outputs, primary);
+    }
     let (added, secondary) = if let Some(path) = target["additionalTemplatesDirectory"].as_str() {
         let extra = Directory::locate(path, root, external, asset)?;
         let (deck, variant) = client_deck(&extra, extra.load()?, get_variant)?;
-        (deck.expand(&extra, role, &keys, false)?, variant)
+        let added = deck.expand(&extra, role, &keys, false)?;
+        // A custom variant importing only shared files keeps its own naming rules.
+        if added.iter().any(|a| matches!(a.source, Source::Bundled)) {
+            track(&extra, &added, variant);
+        }
+        (added, variant)
     } else {
         (Vec::new(), None)
     };
-    // A variant name alone does not select a GET client in a custom deck.
     let client = primary.or(secondary);
-    let models_path = format!("{language}/src/http/models");
-    if emit_models
-        && client.is_none()
-        && let Directory::Builtin(path, _) = &dir
-        && *path != models_path
-    {
-        let models = Directory::Builtin(models_path, asset);
-        outputs.extend(models.load()?.expand(&models, "models", &keys, false)?);
-    }
-    // Rendered pages use their deck's checks. Shared files such as
-    // http_problem.rs follow the client, even when copied from the model deck.
-    let mut renderer_ids = BTreeMap::new();
-    let mut track = |artifacts: &[Artifact], variant| {
-        for a in artifacts {
-            let check = if matches!(a.source, Source::Copy(_)) {
-                client
-            } else {
-                variant
-            };
-            renderer_ids.insert(a.id.clone(), check.unwrap_or_default());
-        }
-    };
-    if bundled {
-        track(&outputs, primary);
-    }
-    // A custom variant importing only shared files keeps its own naming rules.
-    if added.iter().any(|a| matches!(a.source, Source::Bundled)) {
-        track(&added, secondary);
+    if emit_models && client.is_none() && bundled && !is_models(&dir) {
+        let models = Directory::Builtin(models_path.clone(), asset);
+        let pages = models.load()?.expand(&models, "models", &keys, false)?;
+        track(&models, &pages, None);
+        outputs.extend(pages);
     }
     outputs.extend(added);
     if settings::instrumented(settings, role) {
@@ -279,10 +273,23 @@ mod tests {
         assert_eq!(runtime.outputs.len(), 2);
         assert_eq!(runtime.renderer_variants, BTreeSet::from(["ureq.sync"]));
 
+        settings["http"]["client"] = json!({
+            "templateDirectory":"classpath:rust/src/http/models",
+            "httpLibrary":"ureq","mode":"sync"
+        });
+        let copy = choose(&settings, json!(["runtime"]));
+        assert_eq!(copy.outputs[0].id, "problem");
+        assert!(copy.renderer_variants.is_empty());
+
         settings["http"]["client"] = json!({"templateDirectory":"classpath:custom"});
         let implicit = choose(&settings, json!(["models"]));
         assert_eq!(implicit.outputs.len(), 1);
         assert_eq!(implicit.renderer_variants, BTreeSet::from([""]));
+        settings["http"]["client"]["additionalTemplatesDirectory"] =
+            "classpath:rust/src/http/client".into();
+        let custom = choose(&settings, json!(["models"]));
+        assert_eq!(custom.outputs.len(), 1);
+        assert_eq!(custom.renderer_variants, BTreeSet::from([""]));
     }
 
     #[test]
