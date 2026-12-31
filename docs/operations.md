@@ -49,6 +49,9 @@ Grouped model pages see only their selected definitions. For a bundled
 client page that references all selected operations, return `false` from
 `Renderer::uses_model_group`. Validation, inspection and rendering then
 use the service's full model list. Grouping still selects paths and tags.
+Verbatim helpers check each matching model or group. Alias filters still
+select copies, but aliases add no model definitions. These helpers check
+the service once with an empty model list if any alias matches.
 
 In a renderer, `programs.operation(service_id, operation_id)` looks up the
 checked `Operation` by **both** absolute IDs. A shared operation can inherit

@@ -169,14 +169,32 @@ impl Target<'_> {
                         if renderer_variants.contains(variant) && !tagged_page {
                             continue;
                         }
-                        for mut group in plan.expand(artifact) {
+                        let copies = matches!(artifact.source, Source::Copy(_));
+                        let groups = plan.expand(artifact);
+                        // Alias helpers select paths, not model definitions.
+                        // Check the service once if any alias matched.
+                        if copies
+                            && artifact
+                                .binding
+                                .filters
+                                .iter()
+                                .any(|f| f["kind"] == "alias")
+                        {
+                            if let Some(group) = groups.first() {
+                                validate(group.service, &[], variant)?;
+                            }
+                            continue;
+                        }
+                        for mut group in groups {
                             scope_models(renderer.as_ref(), artifact, &mut group);
-                            // Copies use the group as a filter and emit no definitions.
-                            // Expansion visits all tags of one model together.
-                            if matches!(artifact.source, Source::Copy(_))
-                                && let Some(ids) = &mut group.members
-                            {
-                                ids.dedup();
+                            // Copies use the subject or group as a filter and
+                            // emit no definitions. Repeated tags are adjacent.
+                            if copies {
+                                if let Some(id) = group.subject {
+                                    group.members = Some(vec![id.to_owned()]);
+                                } else if let Some(ids) = &mut group.members {
+                                    ids.dedup();
+                                }
                             }
                             validate(
                                 group.service,
