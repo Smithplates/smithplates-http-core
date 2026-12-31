@@ -104,9 +104,11 @@ reports the extra `@emptySuccess` trait separately from the primary status.
 ## Rust GET capabilities
 
 The bundled Rust GET clients load `rust/src/http/client/get.json`.
-An external client can still append `classpath:rust/src/http/client` for
-the shared reqwest runtime. Renderer checks apply to surviving bundled
-outputs, including copied runtimes. Whole-service checks precede overrides.
+An external deck can append `classpath:rust/src/http/client` to select
+the same client. Renderer checks apply to surviving outputs of that
+client, including runtime-only selections. A custom variant that imports
+only shared files keeps its own naming rules. Whole-service checks precede
+overrides.
 
 `client.bindingsOnly: true` selects the internal `bindings` variant.
 `client.httpLibrary: "ureq"` with `client.mode: "sync"` selects `ureq.sync`.

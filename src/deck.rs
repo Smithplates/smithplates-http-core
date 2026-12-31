@@ -86,7 +86,6 @@ pub(crate) fn select(
     let bundled = matches!(dir, Directory::Builtin(..));
     let get_only = language == "rust"
         && role == "client"
-        && rust_client(&dir)
         && (target["bindingsOnly"] == true || target["httpLibrary"] == "ureq");
     let load = |dir: &Directory| {
         if get_only && rust_client(dir) {
@@ -113,13 +112,19 @@ pub(crate) fn select(
         let models = Directory::Builtin(format!("{language}/src/http/models"), asset);
         outputs.extend(models.load()?.expand(&models, "models", &keys, false)?);
     }
-    let mut external_ids = BTreeSet::new();
+    // Copies have no directory after expansion. Track their origin before
+    // resolving replacements and filtering out the pages they accompany.
+    let mut renderer_ids = BTreeSet::new();
+    if bundled {
+        renderer_ids.extend(outputs.iter().map(|a| a.id.clone()));
+    }
     if let Some(path) = target["additionalTemplatesDirectory"].as_str() {
         let extra = Directory::locate(path, root, external, asset)?;
         let added = load(&extra)?.expand(&extra, role, &keys, false)?;
-        // Both bundled and external directories can supply verbatim copies.
-        if matches!(extra, Directory::External(_)) {
-            external_ids.extend(added.iter().map(|a| a.id.clone()));
+        // A custom variant can import just the shared files of another deck.
+        // Only a matching renderer brings its naming rules with it.
+        if added.iter().any(|a| matches!(a.source, Source::Bundled)) {
+            renderer_ids.extend(added.iter().map(|a| a.id.clone()));
         }
         outputs.extend(added);
     }
@@ -135,8 +140,11 @@ pub(crate) fn select(
         (context.check_override)(artifact, original)?;
         Ok(include(settings, original))
     })?;
-    let validate_renderer =
-        bundled && (outputs.is_empty() || outputs.iter().any(|a| !external_ids.contains(&a.id)));
+    let validate_renderer = if outputs.is_empty() {
+        bundled || !renderer_ids.is_empty()
+    } else {
+        outputs.iter().any(|a| renderer_ids.contains(&a.id))
+    };
     Ok(Selection {
         outputs,
         bundled,
@@ -148,6 +156,49 @@ pub(crate) fn select(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn get_clients_use_the_matching_deck_in_either_directory() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("outputs.json"), "{}").unwrap();
+        let mut settings = json!({"enableExternalTemplates":true,
+            "http":{"client":{"httpLibrary":"ureq","mode":"sync","templateDirectory":".",
+                "additionalTemplatesDirectory":"classpath:rust/src/http/client/"}}});
+        let choose = |settings: &Value, targets: Value| {
+            let context = Target {
+                model: &Value::Null,
+                language: "rust",
+                settings,
+                root: root.path(),
+                backend: None,
+                asset: |path| {
+                    match path {
+                    "rust/src/http/client/get.json" | "alternate/outputs.json" =>
+                        Some(br#"{"variants":{"ureq.sync":[
+                            {"id":"sync","artifactKind":"src","template":"client.ssp","outputPath":"client","binding":{"type":"service"}},
+                            {"id":"runtime","artifactKind":"src","template":"runtime.rs","outputPath":"runtime","binding":{"type":"once"}}
+                        ]}}"#),
+                    "rust/src/http/client/runtime.rs" | "alternate/runtime.rs" => Some(b"runtime"),
+                    _ => None,
+                }
+                },
+                http_page: |_| None,
+                check_override: |_, _| Ok(()),
+            };
+            select(&context, &json!({"targets":targets}), "client", true).unwrap()
+        };
+        let appended = choose(&settings, json!(["runtime"]));
+        assert_eq!(appended.outputs.len(), 1);
+        assert!(appended.validate_renderer);
+        settings["http"]["client"]["templateDirectory"] = "classpath:alternate".into();
+        settings["http"]["client"]
+            .as_object_mut()
+            .unwrap()
+            .remove("additionalTemplatesDirectory");
+        let primary = choose(&settings, json!(["client"]));
+        assert_eq!(primary.outputs[0].id, "sync");
+        assert!(primary.validate_renderer);
+    }
 
     #[test]
     fn renderer_validation_follows_the_final_deck_after_overrides_and_selection() {

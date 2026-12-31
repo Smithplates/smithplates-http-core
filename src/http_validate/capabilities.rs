@@ -205,8 +205,10 @@ impl<'a> Target<'a> {
     }
 }
 
-/// Rust shares GET request construction across transports for explicit response payloads.
-fn rust_get(op: &Operation<'_>, reqwest: bool) -> Result<(), String> {
+/// Check the GET binding contract for an explicit Rust response payload.
+/// Only async reqwest supports modeled errors. Renderers imported into a
+/// custom deck must also check this contract before using GET constructors.
+pub fn rust_get(op: &Operation<'_>, reqwest: bool) -> Result<(), String> {
     let id = op.id;
     if op.websocket || op.method != "GET" || op.auth.authenticated() {
         return Err(format!(
