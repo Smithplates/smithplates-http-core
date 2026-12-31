@@ -129,6 +129,7 @@ impl Target<'_> {
                     outputs,
                     bundled,
                     validate_renderer,
+                    get_variant,
                 } = deck::select(self, entry, role, emit_models)?;
                 if bundled {
                     emit_models = false;
@@ -155,6 +156,7 @@ impl Target<'_> {
                         let package = plan.package(namespace(&service.id));
                         let mut view = plan.view(service, &package);
                         view.role = role;
+                        view.variant = get_variant.unwrap_or_default();
                         renderer
                             .validate(&view, programs)
                             .map_err(|e| format!("{language}.http.outputs[{index}] {role}: {e}"))?;

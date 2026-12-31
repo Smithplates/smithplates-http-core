@@ -53,10 +53,18 @@ pub(crate) struct Selection {
     pub outputs: Vec<Artifact>,
     pub bundled: bool,
     pub validate_renderer: bool,
+    pub get_variant: Option<&'static str>,
 }
 
-fn rust_client(dir: &Directory) -> bool {
-    matches!(dir, Directory::Builtin(path, _) if path == "rust/src/http/client")
+fn client_deck(dir: &Directory, deck: Deck, get_only: bool) -> Result<Deck, String> {
+    if get_only
+        && let Directory::Builtin(path, asset) = dir
+        && path == "rust/src/http/client"
+    {
+        let bytes = asset("rust/src/http/client/get.json").ok_or("missing Rust GET deck")?;
+        return serde_json::from_slice(bytes).map_err(|e| format!("get.json: {e}"));
+    }
+    Ok(deck)
 }
 
 pub(crate) fn select(
@@ -81,21 +89,8 @@ pub(crate) fn select(
         external,
         asset,
     )?;
-    // Keep the public classpath deck's shared runtime available to other decks.
-    // Only the bundled GET clients replace it with their own set of outputs.
     let bundled = matches!(dir, Directory::Builtin(..));
-    let get_only = language == "rust"
-        && role == "client"
-        && (target["bindingsOnly"] == true || target["httpLibrary"] == "ureq");
-    let load = |dir: &Directory| {
-        if get_only && rust_client(dir) {
-            let bytes = asset("rust/src/http/client/get.json").ok_or("missing Rust GET deck")?;
-            serde_json::from_slice(bytes).map_err(|e| format!("get.json: {e}"))
-        } else {
-            dir.load()
-        }
-    };
-    let deck = load(&dir)?;
+    let deck = dir.load()?;
     let field = if role == "client" {
         "httpLibrary"
     } else {
@@ -107,8 +102,18 @@ pub(crate) fn select(
         None => deck.default_key(role)?,
     };
     let keys = key.map_or_else(Vec::new, |key| variants(target, key));
+    // Resolve defaults before choosing the GET deck. Other variants may use
+    // just the shared files from the public Rust client classpath.
+    let get_variant = if language == "rust" && role == "client" {
+        ["bindings", "ureq.sync"]
+            .into_iter()
+            .find(|v| keys.iter().any(|key| key == v))
+    } else {
+        None
+    };
+    let deck = client_deck(&dir, deck, get_variant.is_some())?;
     let mut outputs = deck.expand(&dir, role, &keys, true)?;
-    if emit_models && !get_only && bundled {
+    if emit_models && get_variant.is_none() && bundled {
         let models = Directory::Builtin(format!("{language}/src/http/models"), asset);
         outputs.extend(models.load()?.expand(&models, "models", &keys, false)?);
     }
@@ -120,7 +125,8 @@ pub(crate) fn select(
     }
     if let Some(path) = target["additionalTemplatesDirectory"].as_str() {
         let extra = Directory::locate(path, root, external, asset)?;
-        let added = load(&extra)?.expand(&extra, role, &keys, false)?;
+        let added = client_deck(&extra, extra.load()?, get_variant.is_some())?
+            .expand(&extra, role, &keys, false)?;
         // A custom variant can import just the shared files of another deck.
         // Only a matching renderer brings its naming rules with it.
         if added.iter().any(|a| matches!(a.source, Source::Bundled)) {
@@ -149,6 +155,7 @@ pub(crate) fn select(
         outputs,
         bundled,
         validate_renderer,
+        get_variant,
     })
 }
 
@@ -173,6 +180,7 @@ mod tests {
                 backend: None,
                 asset: |path| {
                     match path {
+                    "rust/src/http/client/outputs.json" => Some(b"{}"),
                     "rust/src/http/client/get.json" | "alternate/outputs.json" =>
                         Some(br#"{"variants":{"ureq.sync":[
                             {"id":"sync","artifactKind":"src","template":"client.ssp","outputPath":"client","binding":{"type":"service"}},
@@ -190,6 +198,19 @@ mod tests {
         let appended = choose(&settings, json!(["runtime"]));
         assert_eq!(appended.outputs.len(), 1);
         assert!(appended.validate_renderer);
+        let mut inferred = settings.clone();
+        inferred["http"]["client"]
+            .as_object_mut()
+            .unwrap()
+            .remove("httpLibrary");
+        std::fs::write(
+            root.path().join("outputs.json"),
+            r#"{"defaultVariant":"ureq","variants":{"ureq":[],"ureq.sync":[]}}"#,
+        )
+        .unwrap();
+        let from_default = choose(&inferred, json!(["client"]));
+        assert_eq!(from_default.outputs[0].id, "sync");
+        assert_eq!(from_default.get_variant, Some("ureq.sync"));
         settings["http"]["client"]["templateDirectory"] = "classpath:alternate".into();
         settings["http"]["client"]
             .as_object_mut()

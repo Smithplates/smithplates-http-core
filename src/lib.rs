@@ -27,7 +27,8 @@ pub struct Backend {
 pub trait Renderer {
     /// Check one selected service before dispatch, even for inspection or copied
     /// resources. Skip groups replaced entirely by external outputs. The view
-    /// contains the whole group and no template or variant.
+    /// contains the whole group with no template. Rust GET clients expose
+    /// the resolved `bindings` or `ureq.sync` variant during this check.
     fn validate(&self, _view: &View<'_>, _programs: &external::Programs<'_>) -> Result<(), String> {
         Ok(())
     }

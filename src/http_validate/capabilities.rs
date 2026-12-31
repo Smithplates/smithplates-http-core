@@ -231,7 +231,7 @@ pub fn rust_get(op: &Operation<'_>, reqwest: bool) -> Result<(), String> {
         ));
     }
     if op.response.static_header.is_some()
-        || op.response.headers().next().is_some()
+        || op.response.members.len() != 1
         || !op.response.payload().is_some_and(|m| {
             m.required
                 && !m.streaming
