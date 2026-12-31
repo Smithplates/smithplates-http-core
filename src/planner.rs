@@ -164,13 +164,20 @@ impl Target<'_> {
                         let artifact = &outputs[output];
                         // Tags can repeat a definition even when the ungrouped
                         // service already passed the same renderer's checks.
-                        if renderer_variants.contains(variant)
-                            && artifact.binding.group_by.as_deref() != Some("tag")
-                        {
+                        let tagged_page = matches!(artifact.source, Source::Bundled)
+                            && artifact.binding.group_by.as_deref() == Some("tag");
+                        if renderer_variants.contains(variant) && !tagged_page {
                             continue;
                         }
                         for mut group in plan.expand(artifact) {
                             scope_models(renderer.as_ref(), artifact, &mut group);
+                            // Copies use the group as a filter and emit no definitions.
+                            // Expansion visits all tags of one model together.
+                            if matches!(artifact.source, Source::Copy(_))
+                                && let Some(ids) = &mut group.members
+                            {
+                                ids.dedup();
+                            }
                             validate(
                                 group.service,
                                 group.members.as_deref().unwrap_or(&models),

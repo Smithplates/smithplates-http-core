@@ -52,7 +52,7 @@ fn model_groups_keep_client_references_and_check_each_tag() {
         {"id":"models","template":"models.ssp","artifactKind":"src","outputPath":"{{tagName}}",
          "binding":{"type":"model","groupBy":"tag"}},
         {"id":"helper","template":"helper.rs","artifactKind":"src","outputPath":"helper",
-         "binding":{"type":"model","groupBy":"all","filters":["tagged"]}},
+         "binding":{"type":"model","groupBy":"tag"}},
         {"id":"service","template":"service.ssp","artifactKind":"src","outputPath":"service",
          "binding":{"type":"service"}}
     ]}"#;
@@ -62,6 +62,13 @@ fn model_groups_keep_client_references_and_check_each_tag() {
             "rust/src/http/client/outputs.json" => Some(DECK),
             "rust/src/http/client/helper.rs" => Some(b"// helper"),
             "rust/src/http/models/outputs.json" => Some(b"{}"),
+            "copies/outputs.json" => Some(
+                br#"{"shared":[
+                {"id":"copy","overrides":"models","template":"copy.rs","artifactKind":"src",
+                 "outputPath":"copy","binding":{"type":"model","groupBy":"tag"}}
+            ]}"#,
+            ),
+            "copies/copy.rs" => Some(b"// copy"),
             _ => None,
         },
         http_page: |_| None,
@@ -88,6 +95,14 @@ fn model_groups_keep_client_references_and_check_each_tag() {
     assert!(error.message.contains("repeated definition"), "{error}");
     let info = inspect(backend, &model, &config, root, "src/service");
     assert_eq!(info.unwrap_err().message, error.message);
+
+    // A verbatim helper copies bytes once per tag. It defines no model types.
+    config["rust"]["http"]["outputs"][0]["targets"] = json!(["models"]);
+    config["rust"]["http"]["client"]["additionalTemplatesDirectory"] = "classpath:copies".into();
+    let files = generate(backend, &model, &config, root).unwrap().artifacts;
+    assert_eq!(files[Path::new("src/helper")], b"// helper");
+    assert_eq!(files[Path::new("src/copy")], b"// copy");
+    inspect(backend, &model, &config, root, "src/client").unwrap();
 }
 
 fn check(m: &Value, language: &str, settings: &Value) -> Result<Vec<String>, String> {
