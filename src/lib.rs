@@ -1,0 +1,111 @@
+//! Shared generator pipeline. Supply a language [`Backend`] to [`generate`].
+//! No generator is installed or executed by the library.
+use serde_json::Value;
+pub use smithplates_codegen_core::{
+    Diagnostic, Generation, Lookup, Strategy, View, expose, name, namespace, neutral, strategy,
+};
+use std::path::Path;
+pub mod cli;
+pub mod deck;
+pub mod external;
+pub mod http_validate;
+pub mod model;
+pub mod openapi;
+pub mod planner;
+pub mod settings;
+pub use smithplates_http_traits as traits;
+/// Language-specific resources and rendering. Caches live for one output plan.
+#[derive(Clone, Copy)]
+pub struct Backend {
+    pub language: &'static str,
+    pub asset: Lookup,
+    pub http_page: Lookup,
+    pub renderer: for<'a> fn(&'a Value) -> Box<dyn Renderer + 'a>,
+}
+
+/// Render a bundled template after selection, validation and path checks.
+pub trait Renderer {
+    /// Check one selected service before dispatch, even for inspection or copied
+    /// resources. The view contains the whole group and no template or variant.
+    fn validate(&self, _view: &View<'_>, _programs: &external::Programs<'_>) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn render(
+        &mut self,
+        view: &View<'_>,
+        programs: &mut external::Programs<'_>,
+    ) -> Result<String, String>;
+}
+
+/// Generate an in-memory output tree from one language-keyed HTTP configuration.
+pub fn generate(
+    backend: Backend,
+    model: &Value,
+    settings: &Value,
+    root: &Path,
+) -> Result<Generation, Diagnostic> {
+    plan(backend, model, settings, root, None)
+}
+
+/// Inspect a planned output without evaluating its template.
+pub fn inspect(
+    backend: Backend,
+    model: &Value,
+    settings: &Value,
+    root: &Path,
+    path: &str,
+) -> Result<Value, Diagnostic> {
+    let mut contexts = vec![];
+    plan(backend, model, settings, root, Some((path, &mut contexts)))?;
+    if contexts.is_empty() {
+        return Err(Diagnostic {
+            stage: "inspection",
+            message: format!("no template planned for {path:?}"),
+        });
+    }
+    Ok(Value::Array(contexts))
+}
+
+fn plan(
+    backend: Backend,
+    projection: &Value,
+    settings: &Value,
+    root: &Path,
+    mut inspect: planner::Inspection<'_>,
+) -> Result<Generation, Diagnostic> {
+    let config = settings::normalize(settings).map_err(|message| Diagnostic {
+        stage: "settings",
+        message,
+    })?;
+    let language = backend.language;
+    if config.as_object().is_none_or(|m| m.len() != 1) || !config[language]["http"].is_object() {
+        return Err(Diagnostic {
+            stage: "settings",
+            message: format!("expected only {language}.http settings"),
+        });
+    }
+    let model =
+        model::prepare(std::borrow::Cow::Borrowed(projection)).map_err(|message| Diagnostic {
+            stage: "model",
+            message,
+        })?;
+    let mut result = Generation::default();
+    let target = planner::Target {
+        model: &model,
+        language,
+        settings: &config[language],
+        root,
+        backend: Some(backend),
+        asset: backend.asset,
+        http_page: backend.http_page,
+        check_override: |_, _| Ok(()),
+    };
+    target
+        .generate(&mut result, &mut inspect)
+        .map_err(|message| Diagnostic {
+            stage: "generation",
+            message,
+        })?;
+    Ok(result)
+}
