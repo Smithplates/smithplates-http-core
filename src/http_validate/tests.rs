@@ -23,6 +23,60 @@ fn api() -> Value {
 }
 
 #[test]
+fn per_model_copies_validate_only_matching_subjects() {
+    use crate::{Backend, Renderer, View, external::Programs, generate, inspect};
+
+    struct Pages;
+    impl Renderer for Pages {
+        fn validate(&self, view: &View<'_>, _: &Programs<'_>) -> Result<(), String> {
+            match view.models {
+                [id] if id == INPUT => Ok(()),
+                [id] if id == OUTPUT => Err("invalid response".into()),
+                _ => Err("unfiltered service".into()),
+            }
+        }
+
+        fn render(&mut self, view: &View<'_>, _: &mut Programs<'_>) -> Result<String, String> {
+            Ok(view.models.join(","))
+        }
+    }
+    let backend = Backend {
+        language: "rust",
+        asset: |path| match path {
+            "rust/src/http/client/outputs.json" => Some(
+                br#"{"shared":[
+                {"id":"models","template":"models.ssp","artifactKind":"src","outputPath":"models",
+                 "binding":{"type":"model","filters":["tagged"],"groupBy":"all"}},
+                {"id":"helper","template":"helper.rs","artifactKind":"src","outputPath":"helper",
+                 "binding":{"type":"model","filters":["untagged"]}}
+            ]}"#,
+            ),
+            "rust/src/http/client/helper.rs" => Some(b"// helper"),
+            "rust/src/http/models/outputs.json" => Some(b"{}"),
+            _ => None,
+        },
+        http_page: |_| None,
+        renderer: |_| Box::new(Pages),
+    };
+    let mut model = api();
+    model["shapes"][INPUT]["traits"]["smithy.api#tags"] = json!(["input"]);
+    let mut config = json!({"rust":{"http":{"client":{},
+        "outputs":[{"sourceOutputDir":"src","targets":["models"],"namespaces":["absent"]}]}}});
+    let root = std::path::Path::new(".");
+    assert!(
+        generate(backend, &model, &config, root)
+            .unwrap()
+            .artifacts
+            .is_empty()
+    );
+    config["rust"]["http"]["outputs"][0]["namespaces"] = json!(["example"]);
+    let error = generate(backend, &model, &config, root).unwrap_err();
+    assert!(error.message.contains("invalid response"), "{error}");
+    let info = inspect(backend, &model, &config, root, "src/models");
+    assert_eq!(info.unwrap_err().message, error.message);
+}
+
+#[test]
 fn model_groups_keep_client_references_and_check_each_tag() {
     use crate::{Backend, Renderer, View, external::Programs, generate, inspect};
     use std::path::Path;

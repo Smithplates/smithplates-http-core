@@ -171,12 +171,14 @@ impl Target<'_> {
                         }
                         for mut group in plan.expand(artifact) {
                             scope_models(renderer.as_ref(), artifact, &mut group);
-                            // Copies use the group as a filter and emit no definitions.
-                            // Expansion visits all tags of one model together.
-                            if matches!(artifact.source, Source::Copy(_))
-                                && let Some(ids) = &mut group.members
-                            {
-                                ids.dedup();
+                            // Copies use the subject or group as a filter and
+                            // emit no definitions. Repeated tags are adjacent.
+                            if matches!(artifact.source, Source::Copy(_)) {
+                                if let Some(id) = group.subject {
+                                    group.members = Some(vec![id.to_owned()]);
+                                } else if let Some(ids) = &mut group.members {
+                                    ids.dedup();
+                                }
                             }
                             validate(
                                 group.service,

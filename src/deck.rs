@@ -58,7 +58,7 @@ pub(crate) struct Selection {
     pub outputs: Vec<Artifact>,
     bundled: bool,
     pub renderer_variants: BTreeSet<&'static str>,
-    /// Output index and renderer for each independently named model group.
+    /// Output index and renderer for model groups and per-model copies.
     pub grouped_models: Vec<(usize, &'static str)>,
 }
 
@@ -222,7 +222,8 @@ fn select(
             continue;
         };
         if artifact.binding.kind == "model"
-            && matches!(artifact.binding.group_by.as_deref(), Some("all" | "tag"))
+            && (matches!(artifact.source, Source::Copy(_))
+                || matches!(artifact.binding.group_by.as_deref(), Some("all" | "tag")))
         {
             grouped_models.push((index, variant));
         } else {

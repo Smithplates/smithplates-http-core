@@ -49,6 +49,8 @@ Grouped model pages see only their selected definitions. For a bundled
 client page that references all selected operations, return `false` from
 `Renderer::uses_model_group`. Validation, inspection and rendering then
 use the service's full model list. Grouping still selects paths and tags.
+Verbatim helpers bound to models check each matching subject or group.
+Excluded namespaces and repeated tags on a copy add no definitions.
 
 In a renderer, `programs.operation(service_id, operation_id)` looks up the
 checked `Operation` by **both** absolute IDs. A shared operation can inherit
