@@ -62,16 +62,16 @@ fn client_deck(
     dir: &Directory,
     deck: Deck,
     get_variant: Option<&'static str>,
-) -> Result<(Deck, &'static str), String> {
-    if let Some(variant) = get_variant
+) -> Result<(Deck, Option<&'static str>), String> {
+    if get_variant.is_some()
         && let Directory::Builtin(path, asset) = dir
         && path == "rust/src/http/client"
     {
         let bytes = asset("rust/src/http/client/get.json").ok_or("missing Rust GET deck")?;
         let get = serde_json::from_slice(bytes).map_err(|e| format!("get.json: {e}"))?;
-        return Ok((get, variant));
+        return Ok((get, get_variant));
     }
-    Ok((deck, ""))
+    Ok((deck, None))
 }
 
 pub(crate) fn select(
@@ -120,29 +120,45 @@ pub(crate) fn select(
     };
     let (deck, primary) = client_deck(&dir, deck, get_variant)?;
     let mut outputs = deck.expand(&dir, role, &keys, true)?;
-    // GET clients do not need implicit models. The primary may itself be
-    // the models deck when the client is appended.
-    if emit_models && get_variant.is_none() && bundled {
-        let models = Directory::Builtin(format!("{language}/src/http/models"), asset);
-        outputs.extend(models.load()?.expand(&models, "models", &keys, false)?);
-    }
-    // Copies have no directory after expansion. Track their origin before
-    // resolving replacements and filtering out the pages they accompany.
-    let mut renderer_ids = BTreeMap::new();
-    if bundled {
-        renderer_ids.extend(outputs.iter().map(|a| (a.id.clone(), primary)));
-    }
-    if let Some(path) = target["additionalTemplatesDirectory"].as_str() {
+    let (added, secondary) = if let Some(path) = target["additionalTemplatesDirectory"].as_str() {
         let extra = Directory::locate(path, root, external, asset)?;
         let (deck, variant) = client_deck(&extra, extra.load()?, get_variant)?;
-        let added = deck.expand(&extra, role, &keys, false)?;
-        // A custom variant can import just the shared files of another deck.
-        // Only a matching renderer brings its naming rules with it.
-        if added.iter().any(|a| matches!(a.source, Source::Bundled)) {
-            renderer_ids.extend(added.iter().map(|a| (a.id.clone(), variant)));
-        }
-        outputs.extend(added);
+        (deck.expand(&extra, role, &keys, false)?, variant)
+    } else {
+        (Vec::new(), None)
+    };
+    // A variant name alone does not select a GET client in a custom deck.
+    let client = primary.or(secondary);
+    let models_path = format!("{language}/src/http/models");
+    if emit_models
+        && client.is_none()
+        && let Directory::Builtin(path, _) = &dir
+        && *path != models_path
+    {
+        let models = Directory::Builtin(models_path, asset);
+        outputs.extend(models.load()?.expand(&models, "models", &keys, false)?);
     }
+    // Rendered pages use their deck's checks. Shared files such as
+    // http_problem.rs follow the client, even when copied from the model deck.
+    let mut renderer_ids = BTreeMap::new();
+    let mut track = |artifacts: &[Artifact], variant| {
+        for a in artifacts {
+            let check = if matches!(a.source, Source::Copy(_)) {
+                client
+            } else {
+                variant
+            };
+            renderer_ids.insert(a.id.clone(), check.unwrap_or_default());
+        }
+    };
+    if bundled {
+        track(&outputs, primary);
+    }
+    // A custom variant importing only shared files keeps its own naming rules.
+    if added.iter().any(|a| matches!(a.source, Source::Bundled)) {
+        track(&added, secondary);
+    }
+    outputs.extend(added);
     if settings::instrumented(settings, role) {
         let telemetry = Directory::Builtin("python/src/telemetry".into(), asset);
         let signals = match role {
@@ -156,9 +172,9 @@ pub(crate) fn select(
         Ok(include(settings, original))
     })?;
     let renderer_variants = if outputs.is_empty() {
-        renderer_ids
-            .into_values()
-            .chain(bundled.then_some(primary))
+        (bundled || !renderer_ids.is_empty())
+            .then_some(client.unwrap_or_default())
+            .into_iter()
             .collect()
     } else {
         outputs
@@ -195,9 +211,12 @@ mod tests {
                 asset: |path| {
                     match path {
                     "rust/src/http/client/outputs.json" => Some(b"{}"),
+                    "custom/outputs.json" => Some(br#"{"variants":{"bindings":[]}}"#),
                     "rust/src/http/models/outputs.json" => Some(br#"{"shared":[
-                        {"id":"models","artifactKind":"src","template":"models/models.ssp","outputPath":"models","binding":{"type":"model"}}
+                        {"id":"models","artifactKind":"src","template":"models/models.ssp","outputPath":"models","binding":{"type":"model"}},
+                        {"id":"problem","artifactKind":"src","template":"problem.rs","outputPath":"problem","binding":{"type":"once"}}
                     ]}"#),
+                    "rust/src/http/models/problem.rs" => Some(b"shared"),
                     "rust/src/http/client/get.json" | "alternate/outputs.json" =>
                         Some(br#"{"variants":{"ureq.sync":[
                             {"id":"sync","artifactKind":"src","template":"client.ssp","outputPath":"client","binding":{"type":"service"}},
@@ -256,6 +275,14 @@ mod tests {
         assert_eq!(client.renderer_variants, BTreeSet::from(["ureq.sync"]));
         let reversed = choose(&settings, json!(["client", "models"]));
         assert_eq!(reversed.renderer_variants, both.renderer_variants);
+        let runtime = choose(&settings, json!(["runtime"]));
+        assert_eq!(runtime.outputs.len(), 2);
+        assert_eq!(runtime.renderer_variants, BTreeSet::from(["ureq.sync"]));
+
+        settings["http"]["client"] = json!({"templateDirectory":"classpath:custom"});
+        let implicit = choose(&settings, json!(["models"]));
+        assert_eq!(implicit.outputs.len(), 1);
+        assert_eq!(implicit.renderer_variants, BTreeSet::from([""]));
     }
 
     #[test]
