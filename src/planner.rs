@@ -95,6 +95,7 @@ impl Target<'_> {
             ..
         } = *self;
         let section = &settings["http"];
+        let renderer = self.backend.map(|backend| (backend.renderer)(model));
         for (index, entry) in section["outputs"]
             .as_array()
             .ok_or("missing outputs")?
@@ -129,7 +130,7 @@ impl Target<'_> {
                     outputs,
                     bundled,
                     renderer_variants,
-                } = deck::select(self, entry, role, emit_models)?;
+                } = deck::select(self, entry, role, emit_models, renderer.as_deref())?;
                 if bundled {
                     emit_models = false;
                 }
@@ -150,9 +151,8 @@ impl Target<'_> {
                     target,
                 };
                 if !renderer_variants.is_empty()
-                    && let Some(backend) = self.backend
+                    && let Some(renderer) = &renderer
                 {
-                    let renderer = (backend.renderer)(model);
                     for service in &selected {
                         let package = plan.package(namespace(&service.id));
                         let mut view = plan.view(service, &package);

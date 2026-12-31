@@ -1,5 +1,5 @@
 //! Select server, client, model and telemetry decks from normalized HTTP settings.
-use crate::{Lookup, planner::Target, settings};
+use crate::{Lookup, Renderer, planner::Target, settings};
 use serde_json::Value;
 pub use smithplates_codegen_core::deck::*;
 use std::{
@@ -49,7 +49,8 @@ pub fn compose(
     role: &str,
     emit_models: bool,
 ) -> Result<Vec<Artifact>, String> {
-    Ok(select(context, entry, role, emit_models)?.outputs)
+    let renderer = context.backend.map(|b| (b.renderer)(context.model));
+    Ok(select(context, entry, role, emit_models, renderer.as_deref())?.outputs)
 }
 
 pub(crate) struct Selection {
@@ -79,6 +80,7 @@ pub(crate) fn select(
     entry: &Value,
     role: &str,
     emit_models: bool,
+    renderer: Option<&dyn Renderer>,
 ) -> Result<Selection, String> {
     let Target {
         language,
@@ -122,26 +124,43 @@ pub(crate) fn select(
     // such as http_problem.rs has no transport requirements of its own.
     let mut renderer_ids = BTreeMap::new();
     let mut track = |dir: &Directory, artifacts: &[Artifact], variant: Option<&'static str>| {
-        for a in artifacts {
-            if !is_models(dir) || matches!(a.source, Source::Bundled) {
-                renderer_ids.insert(a.id.clone(), variant.unwrap_or_default());
+        let mut client = variant;
+        for a in artifacts
+            .iter()
+            .filter(|a| matches!(a.source, Source::Bundled))
+        {
+            let page = variant.or_else(|| renderer?.client_variant(&a.template, &a.variant));
+            renderer_ids.insert(a.id.clone(), page.unwrap_or_default());
+            client = client.or(page);
+        }
+        if !is_models(dir) {
+            for a in artifacts
+                .iter()
+                .filter(|a| matches!(a.source, Source::Copy(_)))
+            {
+                renderer_ids.insert(a.id.clone(), client.unwrap_or_default());
             }
         }
+        client
     };
     let (deck, primary) = client_deck(&dir, deck, get_variant)?;
     let mut outputs = deck.expand(&dir, role, &keys, true)?;
-    if bundled {
-        track(&dir, &outputs, primary);
-    }
+    let primary = if bundled {
+        track(&dir, &outputs, primary)
+    } else {
+        None
+    };
     let (added, secondary) = if let Some(path) = target["additionalTemplatesDirectory"].as_str() {
         let extra = Directory::locate(path, root, external, asset)?;
         let (deck, variant) = client_deck(&extra, extra.load()?, get_variant)?;
         let added = deck.expand(&extra, role, &keys, false)?;
         // A custom variant importing only shared files keeps its own naming rules.
-        if added.iter().any(|a| matches!(a.source, Source::Bundled)) {
-            track(&extra, &added, variant);
-        }
-        (added, variant)
+        let client = if added.iter().any(|a| matches!(a.source, Source::Bundled)) {
+            track(&extra, &added, variant)
+        } else {
+            None
+        };
+        (added, client)
     } else {
         (Vec::new(), None)
     };
@@ -188,6 +207,22 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    struct Custom;
+
+    impl Renderer for Custom {
+        fn client_variant(&self, template: &str, variant: &str) -> Option<&'static str> {
+            (template == "client.ssp" && variant == "ureq.sync").then_some("ureq.sync")
+        }
+
+        fn render(
+            &mut self,
+            _: &crate::View<'_>,
+            _: &mut crate::external::Programs<'_>,
+        ) -> Result<String, String> {
+            panic!("selection must not render templates")
+        }
+    }
+
     #[test]
     fn get_clients_use_the_matching_deck_in_either_directory() {
         let root = tempfile::tempdir().unwrap();
@@ -195,7 +230,7 @@ mod tests {
         let mut settings = json!({"enableExternalTemplates":true,
             "http":{"client":{"httpLibrary":"ureq","mode":"sync","templateDirectory":".",
                 "additionalTemplatesDirectory":"classpath:rust/src/http/client/"}}});
-        let choose = |settings: &Value, targets: Value| {
+        let select_with = |settings: &Value, targets: Value, renderer: Option<&dyn Renderer>| {
             let context = Target {
                 model: &Value::Null,
                 language: "rust",
@@ -223,8 +258,16 @@ mod tests {
                 http_page: |_| None,
                 check_override: |_, _| Ok(()),
             };
-            select(&context, &json!({"targets":targets}), "client", true).unwrap()
+            select(
+                &context,
+                &json!({"targets":targets}),
+                "client",
+                true,
+                renderer,
+            )
+            .unwrap()
         };
+        let choose = |settings: &Value, targets: Value| select_with(settings, targets, None);
         let appended = choose(&settings, json!(["runtime"]));
         assert_eq!(appended.outputs.len(), 1);
         assert_eq!(appended.renderer_variants, BTreeSet::from(["ureq.sync"]));
@@ -252,6 +295,10 @@ mod tests {
         let primary = choose(&settings, json!(["client"]));
         assert_eq!(primary.outputs[0].id, "sync");
         assert_eq!(primary.renderer_variants, BTreeSet::from([""]));
+        let reused = select_with(&settings, json!(["runtime", "models"]), Some(&Custom));
+        assert_eq!(reused.outputs.len(), 1);
+        assert_eq!(reused.outputs[0].id, "runtime");
+        assert_eq!(reused.renderer_variants, BTreeSet::from(["ureq.sync"]));
 
         settings["http"]["client"]["templateDirectory"] = "classpath:rust/src/http/client".into();
         settings["http"]["client"]["additionalTemplatesDirectory"] =
@@ -323,7 +370,7 @@ mod tests {
         std::fs::write(root.path().join("outputs.json"), extra.to_string()).unwrap();
         std::fs::write(root.path().join("copy"), "client").unwrap();
         let selection = |targets: Value| {
-            select(&context, &json!({"targets":targets}), "client", false).unwrap()
+            select(&context, &json!({"targets":targets}), "client", false, None).unwrap()
         };
         let custom = selection(json!(["client"]));
         assert_eq!(custom.outputs.len(), 1);
