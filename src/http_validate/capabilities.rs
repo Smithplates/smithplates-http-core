@@ -333,9 +333,9 @@ pub(super) fn check(
                 aliases.entry(raw.to_owned()).or_default().push(op);
                 if !op.websocket {
                     parameters(strategy, shapes, op)?;
-                    if client {
-                        client_bindings(shapes, op)?;
-                    }
+                }
+                if client {
+                    client_bindings(shapes, op)?;
                 }
             }
         }
@@ -437,6 +437,9 @@ fn client_bindings(shapes: &Value, op: &Operation<'_>) -> Result<(), String> {
                 ));
             }
         }
+    }
+    if op.websocket {
+        return Ok(());
     }
     let output = op.response.id;
     let success = if op.response.blob() {
