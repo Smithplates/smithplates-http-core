@@ -1,5 +1,5 @@
-//! Select server, client, model and telemetry decks from normalized HTTP settings.
-use crate::{Lookup, Renderer, planner::Target, settings};
+//! Select server, client and model decks from normalized HTTP settings.
+use crate::{Lookup, Renderer, planner::Target};
 use serde_json::Value;
 pub use smithplates_codegen_core::deck::*;
 use std::{
@@ -196,13 +196,14 @@ fn select(
         outputs.extend(pages);
     }
     outputs.extend(added);
-    if settings::instrumented(settings, role) {
-        let telemetry = Directory::Builtin("python/src/telemetry".into(), asset);
-        let signals = match role {
-            "server" => vec!["http".into(), "server".into()],
-            _ => vec!["http".into()],
-        };
-        outputs.extend(telemetry.load()?.expand(&telemetry, role, &signals, true)?);
+    if let Some(telemetry) = renderer.and_then(|renderer| renderer.telemetry(settings, role)) {
+        let deck = Directory::Builtin(telemetry.directory.to_owned(), asset);
+        let signals: Vec<_> = telemetry
+            .signals
+            .iter()
+            .map(|key| (*key).to_owned())
+            .collect();
+        outputs.extend(deck.load()?.expand(&deck, role, &signals, true)?);
     }
     // The resolver visits surviving overrides before applying target filters.
     // An empty selection still checks those renderers, never a replaced one.
@@ -437,6 +438,112 @@ mod tests {
             assert!(side.outputs.is_empty());
             assert_eq!(side.renderer_variants, BTreeSet::from([""]));
         }
+    }
+
+    #[test]
+    fn provider_telemetry_hook_controls_deck_and_signals() {
+        const MAIN: &[u8] = br#"{"shared":[{
+            "id":"runtime","artifactKind":"src","template":"runtime.py",
+            "outputPath":"runtime.py","binding":{"type":"once"}
+        }]}"#;
+        const TELEMETRY: &[u8] = br#"{"shared":[{
+            "id":"provider.telemetry.core","artifactKind":"src","template":"core.py",
+            "outputPath":"core.py","binding":{"type":"once"}
+        }],"variants":{
+            "http":[{
+                "id":"provider.telemetry.http","artifactKind":"src","template":"http.py",
+                "outputPath":"http.py","binding":{"type":"once"}
+            }],
+            "server":[{
+                "id":"provider.telemetry.server","artifactKind":"src","template":"server.py",
+                "outputPath":"server.py","binding":{"type":"once"}
+            }]
+        }}"#;
+        struct WithTelemetry {
+            hook: bool,
+        }
+        impl Renderer for WithTelemetry {
+            fn telemetry(&self, settings: &Value, role: &str) -> Option<crate::TelemetryDeck> {
+                (self.hook && settings["http"][role]["openTelemetry"]["enabled"] == true).then_some(
+                    crate::TelemetryDeck {
+                        directory: "provider/telemetry",
+                        signals: match role {
+                            "server" => &["http", "server"],
+                            _ => &["http"],
+                        },
+                    },
+                )
+            }
+
+            fn render(
+                &mut self,
+                _: &crate::View<'_>,
+                _: &mut crate::external::Programs<'_>,
+            ) -> Result<String, String> {
+                panic!("selection must not render templates")
+            }
+        }
+        let root = tempfile::tempdir().unwrap();
+        let settings = json!({"http":{
+            "server":{"openTelemetry":{"enabled":true}},
+            "client":{"openTelemetry":{"enabled":true}}
+        }});
+        let context = Target {
+            model: &Value::Null,
+            language: "sample",
+            settings: &settings,
+            root: root.path(),
+            backend: None,
+            asset: |path| match path {
+                "sample/src/http/server/outputs.json" | "sample/src/http/client/outputs.json" => {
+                    Some(MAIN)
+                }
+                "sample/src/http/server/runtime.py" | "sample/src/http/client/runtime.py" => {
+                    Some(b"runtime")
+                }
+                "provider/telemetry/outputs.json" => Some(TELEMETRY),
+                "provider/telemetry/core.py" => Some(b"core"),
+                "provider/telemetry/http.py" => Some(b"http"),
+                "provider/telemetry/server.py" => Some(b"server"),
+                "python/src/telemetry/outputs.json" => Some(b"invalid core deck"),
+                _ => None,
+            },
+            http_page: |_| None,
+            check_override: |_, _| Ok(()),
+        };
+        let ids = |renderer: &dyn Renderer, role: &str| {
+            select(
+                &context,
+                &json!({"targets":["runtime"]}),
+                role,
+                false,
+                Some(renderer),
+            )
+            .unwrap()
+            .outputs
+            .into_iter()
+            .map(|artifact| artifact.id)
+            .collect::<Vec<_>>()
+        };
+        let hooked = WithTelemetry { hook: true };
+        assert_eq!(
+            ids(&hooked, "server"),
+            [
+                "runtime",
+                "provider.telemetry.core",
+                "provider.telemetry.http",
+                "provider.telemetry.server"
+            ]
+        );
+        assert_eq!(
+            ids(&hooked, "client"),
+            [
+                "runtime",
+                "provider.telemetry.core",
+                "provider.telemetry.http"
+            ]
+        );
+        assert_eq!(ids(&WithTelemetry { hook: false }, "server"), ["runtime"]);
     }
 
     #[test]

@@ -135,3 +135,12 @@ response headers. The same checks apply to explicit success payloads on
 async reqwest, which also supports modeled errors and its existing JSON
 operations. Rust rejects binary request payloads. The language provider
 checks generated identifiers and additional transport restrictions.
+
+## Provider telemetry decks
+
+`Renderer::telemetry(settings, role)` returns `None` by default. When it
+returns a `TelemetryDeck`, the selected HTTP role expands that builtin
+resource directory with the supplied ordered variant keys after the primary,
+model and additional decks. The provider owns the resource directory, paths
+and signal selection. Core appends artifacts without hardcoding a telemetry
+path or role mapping.

@@ -14,6 +14,10 @@ It validates the complete service before applying output filters.
 - In the renderer, `Programs::operation(view.service, id)` gives the
   checked bindings and errors for that service. Use `Programs::page`
   for editable sources so includes follow the same checks.
+- `Renderer::telemetry` may return a provider-owned `TelemetryDeck` with a
+  builtin resource directory and ordered deck variants for an active HTTP
+  role. Core selection appends those deck outputs; it has no bundled telemetry
+  path or signal mapping.
 - For standalone execution, call `cli::run` with the same backend.
   The command reads JSON from stdin and accepts `--settings FILE` with
   either `--output DIR` or `--inspect RELATIVE_PATH`.
