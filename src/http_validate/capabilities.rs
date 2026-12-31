@@ -8,6 +8,7 @@ struct Target<'a> {
     rest_auth: bool,
     python: bool,
     payloads: Payloads,
+    defer_reqwest_bindings: bool,
     tracing: bool,
 }
 
@@ -56,8 +57,10 @@ impl<'a> Target<'a> {
                 | ("typescript/src/http/client", "fetch")
                 | ("rust/src/http/client", "reqwest")
         );
-        let rest_auth = bundled
-            && (!protected || !crate::deck::has_overrides(settings, side, framework, root, asset)?);
+        let overrides = bundled
+            && (protected || framework == "reqwest")
+            && crate::deck::has_overrides(settings, side, framework, root, asset)?;
+        let rest_auth = bundled && !overrides;
         let python = rest_auth && matches!(framework, "fastapi" | "httpx" | "httpx2");
         let payloads = match (path, framework) {
             ("rust/src/http/client", "bindings" | "ureq") => Payloads::RustGet,
@@ -81,13 +84,16 @@ impl<'a> Target<'a> {
             rest_auth,
             python,
             payloads,
+            defer_reqwest_bindings: overrides && payloads == Payloads::Reqwest,
             tracing,
         })
     }
 
     fn operation(&self, op: &Operation<'_>) -> Result<(), String> {
         let name = name(op.id);
-        if self.python || self.payloads != Payloads::General {
+        // An override can handle wire locations and document responses
+        // itself. Each surviving reqwest renderer checks both after selection.
+        if !self.defer_reqwest_bindings && (self.python || self.payloads != Payloads::General) {
             for (id, members) in std::iter::once((op.request.id, &op.request.members)).chain(
                 std::iter::once(&op.response)
                     .chain(op.errors())
@@ -197,7 +203,9 @@ impl<'a> Target<'a> {
             ));
         }
         if self.payloads == Payloads::RustGet
-            || (self.payloads == Payloads::Reqwest && op.response.payload().is_some())
+            || (self.payloads == Payloads::Reqwest
+                && (!self.defer_reqwest_bindings || binary)
+                && op.response.payload().is_some())
         {
             rust_get(op, self.payloads == Payloads::Reqwest)?;
         }
@@ -205,8 +213,10 @@ impl<'a> Target<'a> {
     }
 }
 
-/// Rust shares GET request construction across transports for explicit response payloads.
-fn rust_get(op: &Operation<'_>, reqwest: bool) -> Result<(), String> {
+/// Check the GET binding contract for an explicit Rust response payload.
+/// Only async reqwest supports modeled errors. Renderers imported into a
+/// custom deck must also check this contract before using GET constructors.
+pub fn rust_get(op: &Operation<'_>, reqwest: bool) -> Result<(), String> {
     let id = op.id;
     if op.websocket || op.method != "GET" || op.auth.authenticated() {
         return Err(format!(
@@ -229,7 +239,7 @@ fn rust_get(op: &Operation<'_>, reqwest: bool) -> Result<(), String> {
         ));
     }
     if op.response.static_header.is_some()
-        || op.response.headers().next().is_some()
+        || op.response.members.len() != 1
         || !op.response.payload().is_some_and(|m| {
             m.required
                 && !m.streaming

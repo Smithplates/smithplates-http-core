@@ -40,8 +40,10 @@ templates). `validate` runs the checks without classpath assets and returns
 Invalid service contracts fail even outside the selected tags. Target checks
 run for each selected group, including model-only and runtime-only outputs.
 The planner also runs `Renderer::validate` on each selected service for
-bundled decks, before inspection, copying or rendering. Replacement filesystem
-decks supply their own rendering rules.
+bundled decks, before inspection, copying or rendering. Only roles that
+contribute selected outputs run renderer checks. If neither role contributes
+an output, the planner still checks the surviving bundled renderers.
+Replacement filesystem decks supply their own rendering rules.
 
 In a renderer, `programs.operation(service_id, operation_id)` looks up the
 checked `Operation` by **both** absolute IDs. A shared operation can inherit
@@ -102,6 +104,18 @@ for the wrapper identity and `response.payload()` for the body. `empty_success`
 reports the extra `@emptySuccess` trait separately from the primary status.
 
 ## Rust GET capabilities
+
+The bundled Rust GET clients load `rust/src/http/client/get.json`.
+An external deck can append `classpath:rust/src/http/client` to select
+the same client. Renderer checks apply to surviving outputs of that
+client, including runtime-only selections. A custom key named `bindings`
+or `ureq.sync` alone still imports the shared reqwest files. Rendering
+`models.rs` requires reqwest checks. A model-only output checks names
+within its selected namespaces. Copying `http_problem.rs` by itself
+requires no client. Whole-service checks precede overrides. When the
+reqwest deck has overrides, the renderer checks wire locations and the
+GET contract for document responses after selection. A fully replaced
+client can handle its own bindings and document responses.
 
 `client.bindingsOnly: true` selects the internal `bindings` variant.
 `client.httpLibrary: "ureq"` with `client.mode: "sync"` selects `ureq.sync`.

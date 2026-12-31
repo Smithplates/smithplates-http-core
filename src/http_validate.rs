@@ -12,6 +12,7 @@ mod tests;
 
 pub use auth::{Alternatives, Scheme};
 pub use bindings::{Binding, Member, Request, Response};
+pub use capabilities::rust_get;
 
 const UNIT: &str = "smithy.api#Unit";
 const SOCKET: &str = "smithplates.codegen.http#websocket";

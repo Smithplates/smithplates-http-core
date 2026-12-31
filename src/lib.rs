@@ -25,8 +25,18 @@ pub struct Backend {
 
 /// Render a bundled template after selection, validation and path checks.
 pub trait Renderer {
+    /// Identify a specialized client page reused by another classpath deck.
+    /// Its copies share the same checks, and it supplies its own input types.
+    fn client_variant(&self, _template: &str, _variant: &str) -> Option<&'static str> {
+        None
+    }
+
     /// Check one selected service before dispatch, even for inspection or copied
-    /// resources. The view contains the whole group and no template or variant.
+    /// resources. Skip groups replaced entirely by external outputs. The view
+    /// contains the selected service with no template. A grouped model page
+    /// uses its filtered models when no other output needs the full service.
+    /// Rust GET pages and their runtime use `bindings` or `ureq.sync`.
+    /// Other pages use an empty variant.
     fn validate(&self, _view: &View<'_>, _programs: &external::Programs<'_>) -> Result<(), String> {
         Ok(())
     }

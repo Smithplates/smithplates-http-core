@@ -324,6 +324,27 @@ fn rust_get_supports_document_and_binary_responses_for_all_three_targets() {
 }
 
 #[test]
+fn custom_decks_cannot_add_a_status_member_to_get_bindings() {
+    let mut m = get("smithy.api#Document");
+    m["shapes"][OUTPUT]["members"]["code"] =
+        json!({"target":"smithy.api#Integer","traits":{"smithy.api#httpResponseCode":{}}});
+    let services = model::services(&m, model::HTTP).unwrap();
+    let service = plan(
+        &m,
+        API,
+        &services[0].operations,
+        "rust",
+        &json!({"http":{"client":{"templateDirectory":"custom"}}}),
+        Path::new("."),
+        |_| None,
+    )
+    .unwrap();
+    let op = &service.operations[0];
+    assert!(rust_get(op, false).is_err());
+    assert!(rust_get(op, true).is_err());
+}
+
+#[test]
 fn rust_get_checks_capabilities_per_group_and_contracts_for_the_whole_service() {
     let mut m = get("smithy.api#Document");
     m["shapes"][INPUT]["members"]["filter"] =

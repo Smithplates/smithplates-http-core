@@ -95,6 +95,7 @@ impl Target<'_> {
             ..
         } = *self;
         let section = &settings["http"];
+        let renderer = self.backend.map(|backend| (backend.renderer)(model));
         for (index, entry) in section["outputs"]
             .as_array()
             .ok_or("missing outputs")?
@@ -119,25 +120,17 @@ impl Target<'_> {
             }
             let models = model::reachable(model, &selected)?;
             let aliases = aliases(model, &selected, &models)?;
-            let mut emit_models = true;
-            for role in ["server", "client"] {
-                let target = &section[role];
-                if !target.is_object() {
-                    continue;
-                }
-                let client_bindings = language == "rust"
-                    && role == "client"
-                    && (target["bindingsOnly"] == true || target["httpLibrary"] == "ureq");
-                let outputs = deck::compose(self, entry, role, emit_models && !client_bindings)?;
-                let bundled = target["templateDirectory"]
-                    .as_str()
-                    .is_none_or(|d| d.starts_with("classpath:"));
-                if bundled {
-                    emit_models = false;
-                }
-                if selected.is_empty() {
-                    continue;
-                }
+            let roles = deck::select_entry(self, entry, renderer.as_deref())?;
+            if selected.is_empty() {
+                continue;
+            }
+            for (role, selection) in roles {
+                let deck::Selection {
+                    outputs,
+                    renderer_variants,
+                    grouped_models,
+                    ..
+                } = selection;
                 let plan = Plan {
                     model,
                     settings,
@@ -149,17 +142,36 @@ impl Target<'_> {
                     root,
                     strategy,
                     section,
-                    target,
+                    target: &section[role],
                 };
-                if bundled && let Some(backend) = self.backend {
-                    let renderer = (backend.renderer)(model);
-                    for service in &selected {
+                if let Some(renderer) = &renderer {
+                    let validate = |service: &Service, models: &[String], variant: &str| {
                         let package = plan.package(namespace(&service.id));
                         let mut view = plan.view(service, &package);
                         view.role = role;
+                        view.models = models;
+                        view.variant = variant;
                         renderer
                             .validate(&view, programs)
-                            .map_err(|e| format!("{language}.http.outputs[{index}] {role}: {e}"))?;
+                            .map_err(|e| format!("{language}.http.outputs[{index}] {role}: {e}"))
+                    };
+                    for service in &selected {
+                        for &variant in &renderer_variants {
+                            validate(service, &models, variant)?;
+                        }
+                    }
+                    for (output, variant) in grouped_models {
+                        if renderer_variants.contains(variant) {
+                            continue;
+                        }
+                        // Use the same namespace and binding filters as job_view.
+                        for group in plan.expand(&outputs[output]) {
+                            validate(
+                                group.service,
+                                group.members.as_deref().unwrap_or(&models),
+                                variant,
+                            )?;
+                        }
                     }
                 }
                 run(&plan, &outputs, self.backend, programs, result, inspect)
