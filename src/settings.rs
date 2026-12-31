@@ -1,14 +1,155 @@
 //! HTTP settings for the bundled and custom language decks.
 use serde_json::{Value, json};
-pub use settings::instrumented;
-use smithplates_codegen_core::settings::{self, Field::*, Language};
+use smithplates_codegen_core::settings::{self, Feature, Field, Language, LanguageRules};
 mod selectors;
 #[cfg(test)]
 mod tests;
 
+pub const HTTP: Feature = Feature {
+    key: "http",
+    missing: "an HTTP generator",
+    normalize: Some(http),
+    check_locations: None,
+};
+
+const UNAVAILABLE_SQL: Feature = Feature {
+    key: "sql",
+    missing: "a SQL generator",
+    normalize: None,
+    check_locations: None,
+};
+
+const FEATURES: &[Feature] = &[UNAVAILABLE_SQL, HTTP];
+
+pub const RULES: LanguageRules = LanguageRules {
+    key: language_key,
+    finish: language_finish,
+    unknown: language_unknown,
+    expected: "`templateSourcesDirectory` for bundled languages, or Python-only `openTelemetry`",
+    rejected: &[(
+        "openTelemetry",
+        "smithplates.openTelemetry must be under smithplates.python",
+    )],
+};
+
 pub fn normalize(settings: &Value) -> Result<Value, String> {
-    settings::normalize_with(settings, Some(http), None)
+    settings::normalize_with(settings, FEATURES, &RULES)
 }
+
+/// `settings` is one language block. Missing targets never need helpers.
+pub fn instrumented(settings: &Value, role: &str) -> bool {
+    let target = match role {
+        "server" | "client" => &settings["http"][role],
+        _ => return false,
+    };
+    target.is_object() && Telemetry::defaults(settings).overridden(target).active()
+}
+
+fn language_key(language: &mut Language<'_>, path: &str, key: &str, value: &mut Value) -> bool {
+    match key {
+        "templateSourcesDirectory" => {
+            if !matches!(language.id, "python" | "typescript" | "rust") {
+                return false;
+            }
+            if !language.external() {
+                language.errors.push(format!(
+                    "{path}.{key} requires `enableExternalTemplates` to be true"
+                ));
+            }
+            if value.as_str().is_none_or(|s| s.trim().is_empty()) {
+                language
+                    .errors
+                    .push(format!("{path}.{key} requires a nonempty path"));
+            }
+            true
+        }
+        "openTelemetry" => true,
+        _ => false,
+    }
+}
+
+fn language_finish(language: &mut Language<'_>, path: &str, config: &mut Value) {
+    telemetry(language, path, config, false);
+}
+
+fn language_unknown(path: &str, key: &str) -> Option<String> {
+    (key == "openTelemetry").then(|| {
+        format!(
+            "{path}.openTelemetry is unsupported; use python, python.http.server, python.http.client or python.sql"
+        )
+    })
+}
+
+#[derive(Clone, Copy)]
+struct Telemetry {
+    enabled: bool,
+    traces: bool,
+    metrics: bool,
+}
+
+impl Telemetry {
+    fn defaults(settings: &Value) -> Self {
+        Self {
+            enabled: false,
+            traces: true,
+            metrics: true,
+        }
+        .overridden(settings)
+    }
+
+    fn overridden(self, target: &Value) -> Self {
+        let flags = &target["openTelemetry"];
+        Self {
+            enabled: flags["enabled"].as_bool().unwrap_or(self.enabled),
+            traces: flags["traces"].as_bool().unwrap_or(self.traces),
+            metrics: flags["metrics"].as_bool().unwrap_or(self.metrics),
+        }
+    }
+
+    fn active(self) -> bool {
+        self.enabled && (self.traces || self.metrics)
+    }
+
+    // Apply the switch only after each signal has inherited its own default.
+    fn effective(self) -> Value {
+        json!({
+            "enabled": self.active(),
+            "traces": self.enabled && self.traces,
+            "metrics": self.enabled && self.metrics,
+        })
+    }
+}
+
+fn telemetry(language: &mut Language<'_>, path: &str, value: &mut Value, target: bool) {
+    if let Some(flags) = value.get("openTelemetry") {
+        let path = format!("{path}.openTelemetry");
+        if language.id != "python" {
+            language
+                .errors
+                .push(format!("{path} is supported only for python"));
+        } else if let Some(fields) = flags.as_object() {
+            for (key, field) in fields {
+                if !matches!(key.as_str(), "enabled" | "traces" | "metrics") {
+                    language.errors.push(format!(
+                        "{path}.{key} is unknown; expected enabled, traces or metrics"
+                    ));
+                } else if !field.is_boolean() {
+                    language
+                        .errors
+                        .push(format!("{path}.{key} must be a boolean"));
+                }
+            }
+        } else {
+            language.errors.push(format!("{path} must be an object"));
+        }
+    }
+    if target && language.id == "python" {
+        value["openTelemetry"] = Telemetry::defaults(language.source)
+            .overridden(value)
+            .effective();
+    }
+}
+
 enum ClientMode {
     Async,
     Sync,
@@ -28,17 +169,51 @@ impl ClientMode {
     }
 }
 
+fn exact_error(path: &str, key: &str, _name: &str) -> String {
+    format!("{path}.{key}: HTTP field '{key}' must use exact case and be non-null")
+}
+
+fn bundled(id: &str) -> bool {
+    id == "java"
+        || matches!(
+            id.to_ascii_lowercase().as_str(),
+            "python" | "typescript" | "rust"
+        )
+}
+
+fn templates(language: &mut Language<'_>, path: &str, target: &Value, feature: &str) -> bool {
+    language.template_roots(path, target);
+    let default = format!("classpath:{}/src/{feature}", language.id);
+    let available = language.id == "python"
+        || (feature == "http/client" && matches!(language.id, "typescript" | "rust"));
+    if let Some(root) = target["templateDirectory"].as_str() {
+        // Replacement decks supply their own defaults and variants.
+        return available && root.trim_end_matches('/') == default;
+    }
+    if !bundled(language.id) {
+        language.errors.push(format!(
+            "{path} requires `templateDirectory` because bundled templates are not available for '{}'; supported bundled languages: java, python, rust, typescript",
+            language.id
+        ));
+    } else if !available {
+        language.errors.push(format!(
+            "{path}: missing codegen output deck: {default}/outputs.json; specify `templateDirectory`"
+        ));
+    }
+    available
+}
+
 pub fn http(language: &mut Language<'_>, path: &str, http: &mut Value) {
     language.fields(
         path,
         http,
         &[
-            ("server", Block),
-            ("client", Block),
-            ("rootNamespace", Text),
-            ("modelsPackageName", Text),
-            ("outputs", Array),
-            ("namespacePackages", NamespacePackages),
+            ("server", Field::BLOCK),
+            ("client", Field::BLOCK),
+            ("rootNamespace", Field::TEXT),
+            ("modelsPackageName", Field::TEXT),
+            ("outputs", Field::ARRAY),
+            ("namespacePackages", Field::FLAG.exact(exact_error)),
         ],
     );
     if language.id == "python" {
@@ -67,12 +242,19 @@ pub fn http(language: &mut Language<'_>, path: &str, http: &mut Value) {
         path,
         http,
         &[
-            ("targets", Selector),
-            ("namespaces", Selector),
-            ("tags", Selector),
+            ("targets", Field::ARRAY.exact(exact_error)),
+            ("namespaces", Field::ARRAY.exact(exact_error)),
+            ("tags", Field::ARRAY.exact(exact_error)),
         ],
         |language, path, entry| selectors::check(language, path, entry, server, client),
     );
+    if matches!(
+        language.id.to_ascii_lowercase().as_str(),
+        "python" | "typescript" | "rust"
+    ) && http["rootNamespace"].is_null()
+    {
+        http["rootNamespace"] = "generated".into();
+    }
 }
 
 fn server(language: &mut Language<'_>, path: &str, server: &mut Value) {
@@ -80,16 +262,16 @@ fn server(language: &mut Language<'_>, path: &str, server: &mut Value) {
         path,
         server,
         &[
-            ("webFramework", Text),
-            ("validation", Block),
-            ("templateDirectory", Text),
-            ("additionalTemplatesDirectory", Text),
-            ("packageName", Text),
-            ("openTelemetry", OpenTelemetry),
+            ("webFramework", Field::TEXT),
+            ("validation", Field::BLOCK),
+            ("templateDirectory", Field::TEXT),
+            ("additionalTemplatesDirectory", Field::TEXT),
+            ("packageName", Field::TEXT),
+            ("openTelemetry", Field::PROVIDER),
         ],
     );
-    language.telemetry(path, server, true);
-    if language.templates(path, server, "http/server") {
+    telemetry(language, path, server, true);
+    if templates(language, path, server, "http/server") {
         match server["webFramework"].as_str() {
             None => server["webFramework"] = "fastapi".into(),
             Some("" | "fastapi") => (),
@@ -113,7 +295,7 @@ fn server(language: &mut Language<'_>, path: &str, server: &mut Value) {
     language.fields(
         &format!("{path}.validation"),
         validation,
-        &[("strict", Flag), ("extra_fields", Text)],
+        &[("strict", Field::FLAG), ("extra_fields", Field::TEXT)],
     );
     if validation["strict"].is_null() {
         validation["strict"] = true.into();
@@ -129,25 +311,25 @@ fn server(language: &mut Language<'_>, path: &str, server: &mut Value) {
 
 fn client(language: &mut Language<'_>, path: &str, client: &mut Value) {
     let mut schema = vec![
-        ("httpLibrary", Text),
-        ("mode", Text),
-        ("templateDirectory", Text),
-        ("additionalTemplatesDirectory", Text),
-        ("packageName", Text),
-        ("openTelemetry", OpenTelemetry),
+        ("httpLibrary", Field::TEXT),
+        ("mode", Field::TEXT),
+        ("templateDirectory", Field::TEXT),
+        ("additionalTemplatesDirectory", Field::TEXT),
+        ("packageName", Field::TEXT),
+        ("openTelemetry", Field::PROVIDER),
     ];
     if language.id == "rust" {
-        schema.push(("bindingsOnly", Flag));
+        schema.push(("bindingsOnly", Field::FLAG.exact(exact_error)));
     }
     language.fields(path, client, &schema);
-    language.telemetry(path, client, true);
+    telemetry(language, path, client, true);
     if client["bindingsOnly"] == true {
         if client.get("httpLibrary").is_some() || client.get("mode").is_some() {
             language.errors.push(format!(
                 "{path}.bindingsOnly cannot be combined with httpLibrary or mode"
             ));
         }
-        if !language.templates(path, client, "http/client") {
+        if !templates(language, path, client, "http/client") {
             language.errors.push(format!(
                 "{path}.bindingsOnly requires the bundled Rust client deck"
             ));
@@ -161,7 +343,7 @@ fn client(language: &mut Language<'_>, path: &str, client: &mut Value) {
     if let Err(error) = &mode {
         language.errors.push(format!("{path}.mode: {error}"));
     }
-    if !language.templates(path, client, "http/client") {
+    if !templates(language, path, client, "http/client") {
         return;
     }
     let (default, variants): (_, &[&str]) = match language.id {
