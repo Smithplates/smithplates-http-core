@@ -161,11 +161,16 @@ impl Target<'_> {
                         }
                     }
                     for (output, variant) in grouped_models {
-                        if renderer_variants.contains(variant) {
+                        let artifact = &outputs[output];
+                        // Tags can repeat a definition even when the ungrouped
+                        // service already passed the same renderer's checks.
+                        if renderer_variants.contains(variant)
+                            && artifact.binding.group_by.as_deref() != Some("tag")
+                        {
                             continue;
                         }
-                        // Use the same namespace and binding filters as job_view.
-                        for group in plan.expand(&outputs[output]) {
+                        for mut group in plan.expand(artifact) {
+                            scope_models(renderer.as_ref(), artifact, &mut group);
                             validate(
                                 group.service,
                                 group.members.as_deref().unwrap_or(&models),
@@ -179,6 +184,16 @@ impl Target<'_> {
             }
         }
         Ok(())
+    }
+}
+
+fn scope_models(renderer: &dyn crate::Renderer, artifact: &Artifact, group: &mut Group<'_>) {
+    if artifact.binding.kind == "model"
+        && group.members.is_some()
+        && !matches!(artifact.source, Source::Template(_))
+        && !renderer.uses_model_group(&artifact.template)
+    {
+        group.members = None;
     }
 }
 
@@ -197,7 +212,10 @@ pub fn run(
         plan.jobs(artifact, &mut paths, &mut jobs)?;
     }
     let mut cache = backend.map(|b| (b.renderer)(plan.model));
-    for (path, artifact, group) in jobs {
+    for (path, artifact, mut group) in jobs {
+        if let Some(renderer) = cache.as_deref() {
+            scope_models(renderer, artifact, &mut group);
+        }
         let package = plan.package(namespace(&group.service.id));
         let view = plan.job_view(artifact, &group, &package);
         if let Some((wanted, contexts)) = inspect {

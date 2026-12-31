@@ -31,10 +31,17 @@ pub trait Renderer {
         None
     }
 
+    /// Whether a model group limits the models used by this bundled page.
+    /// Return false for clients that still reference every selected operation.
+    /// The group continues to determine the output path and tag.
+    fn uses_model_group(&self, _template: &str) -> bool {
+        true
+    }
+
     /// Check one selected service before dispatch, even for inspection or copied
     /// resources. Skip groups replaced entirely by external outputs. The view
-    /// contains the selected service with no template. A grouped model page
-    /// uses its filtered models when no other output needs the full service.
+    /// contains the selected service with no template. Model pages use the
+    /// filtered group unless `uses_model_group` opts out.
     /// Rust GET pages and their runtime use `bindings` or `ureq.sync`.
     /// Other pages use an empty variant.
     fn validate(&self, _view: &View<'_>, _programs: &external::Programs<'_>) -> Result<(), String> {

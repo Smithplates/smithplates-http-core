@@ -22,6 +22,69 @@ fn api() -> Value {
     }})).unwrap()
 }
 
+#[test]
+fn model_groups_keep_client_references_and_check_each_tag() {
+    use crate::{Backend, Renderer, View, external::Programs, generate, inspect};
+    use std::path::Path;
+
+    struct Pages;
+    impl Renderer for Pages {
+        fn uses_model_group(&self, template: &str) -> bool {
+            template != "client.ssp"
+        }
+
+        fn validate(&self, view: &View<'_>, _: &Programs<'_>) -> Result<(), String> {
+            if view.models == [INPUT, INPUT] {
+                return Err("repeated definition".into());
+            }
+            assert!(view.models == [INPUT] || view.models == [INPUT, OUTPUT]);
+            Ok(())
+        }
+
+        fn render(&mut self, view: &View<'_>, _: &mut Programs<'_>) -> Result<String, String> {
+            Ok(view.models.join(","))
+        }
+    }
+    const DECK: &[u8] = br#"{"shared":[
+        {"id":"client","template":"client.ssp","artifactKind":"src","outputPath":"client",
+         "binding":{"type":"model","groupBy":"all","filters":["untagged"]}},
+        {"id":"models","template":"models.ssp","artifactKind":"src","outputPath":"{{tagName}}",
+         "binding":{"type":"model","groupBy":"tag"}},
+        {"id":"service","template":"service.ssp","artifactKind":"src","outputPath":"service",
+         "binding":{"type":"service"}}
+    ]}"#;
+    let backend = Backend {
+        language: "rust",
+        asset: |path| match path {
+            "rust/src/http/client/outputs.json" => Some(DECK),
+            "rust/src/http/models/outputs.json" => Some(b"{}"),
+            _ => None,
+        },
+        http_page: |_| None,
+        renderer: |_| Box::new(Pages),
+    };
+    let mut model = api();
+    model["shapes"][INPUT]["traits"]["smithy.api#tags"] = json!(["input"]);
+    let mut config = json!({"rust":{"http":{"client":{},
+        "outputs":[{"sourceOutputDir":"src","targets":["models"]}]}}});
+    let root = Path::new(".");
+    let files = generate(backend, &model, &config, root).unwrap().artifacts;
+    assert_eq!(
+        files[Path::new("src/client")],
+        format!("{INPUT},{OUTPUT}").as_bytes()
+    );
+    assert_eq!(files[Path::new("src/input")], INPUT.as_bytes());
+    let info = inspect(backend, &model, &config, root, "src/client").unwrap();
+    assert_eq!(info[0]["values"]["models"].as_array().unwrap().len(), 2);
+
+    config["rust"]["http"]["outputs"][0]["targets"] = json!(["client", "models"]);
+    model["shapes"][INPUT]["traits"]["smithy.api#tags"] = json!(["input", "input"]);
+    let error = generate(backend, &model, &config, root).unwrap_err();
+    assert!(error.message.contains("repeated definition"), "{error}");
+    let info = inspect(backend, &model, &config, root, "src/service");
+    assert_eq!(info.unwrap_err().message, error.message);
+}
+
 fn check(m: &Value, language: &str, settings: &Value) -> Result<Vec<String>, String> {
     let services = model::services(m, model::HTTP)?;
     let api = services.iter().find(|s| s.id == API).unwrap();

@@ -45,6 +45,11 @@ contribute selected outputs run renderer checks. If neither role contributes
 an output, the planner still checks the surviving bundled renderers.
 Replacement filesystem decks supply their own rendering rules.
 
+Grouped model pages see only their selected definitions. For a bundled
+client page that references all selected operations, return `false` from
+`Renderer::uses_model_group`. Validation, inspection and rendering then
+use the service's full model list. Grouping still selects paths and tags.
+
 In a renderer, `programs.operation(service_id, operation_id)` looks up the
 checked `Operation` by **both** absolute IDs. A shared operation can inherit
 different auth and errors in each service. Two operations can also bind the
