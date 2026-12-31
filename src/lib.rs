@@ -42,6 +42,7 @@ pub trait Renderer {
     /// resources. Skip groups replaced entirely by external outputs. The view
     /// contains the selected service with no template. Model pages use the
     /// filtered group unless `uses_model_group` opts out.
+    /// Copies selected by aliases check the service with an empty model list.
     /// Rust GET pages and their runtime use `bindings` or `ureq.sync`.
     /// Other pages use an empty variant.
     fn validate(&self, _view: &View<'_>, _programs: &external::Programs<'_>) -> Result<(), String> {

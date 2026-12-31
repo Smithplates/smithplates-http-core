@@ -30,6 +30,7 @@ fn per_model_copies_validate_only_matching_subjects() {
     impl Renderer for Pages {
         fn validate(&self, view: &View<'_>, _: &Programs<'_>) -> Result<(), String> {
             match view.models {
+                [] => Err("checked alias helper".into()),
                 [id] if id == INPUT => Ok(()),
                 [id] if id == OUTPUT => Err("invalid response".into()),
                 _ => Err("unfiltered service".into()),
@@ -48,7 +49,9 @@ fn per_model_copies_validate_only_matching_subjects() {
                 {"id":"models","template":"models.ssp","artifactKind":"src","outputPath":"models",
                  "binding":{"type":"model","filters":["tagged"],"groupBy":"all"}},
                 {"id":"helper","template":"helper.rs","artifactKind":"src","outputPath":"helper",
-                 "binding":{"type":"model","filters":["untagged"]}}
+                 "binding":{"type":"model","filters":["untagged"]}},
+                {"id":"aliases","template":"helper.rs","artifactKind":"src","outputPath":"alias",
+                 "binding":{"type":"model","filters":[{"kind":"alias"}]}}
             ]}"#,
             ),
             "rust/src/http/client/helper.rs" => Some(b"// helper"),
@@ -60,6 +63,8 @@ fn per_model_copies_validate_only_matching_subjects() {
     };
     let mut model = api();
     model["shapes"][INPUT]["traits"]["smithy.api#tags"] = json!(["input"]);
+    model["shapes"][INPUT]["members"]["format"] = json!({"target":"extras#Format"});
+    model["shapes"]["extras#Format"] = json!({"type":"string"});
     let mut config = json!({"rust":{"http":{"client":{},
         "outputs":[{"sourceOutputDir":"src","targets":["models"],"namespaces":["absent"]}]}}});
     let root = std::path::Path::new(".");
@@ -69,11 +74,16 @@ fn per_model_copies_validate_only_matching_subjects() {
             .artifacts
             .is_empty()
     );
-    config["rust"]["http"]["outputs"][0]["namespaces"] = json!(["example"]);
-    let error = generate(backend, &model, &config, root).unwrap_err();
-    assert!(error.message.contains("invalid response"), "{error}");
-    let info = inspect(backend, &model, &config, root, "src/models");
-    assert_eq!(info.unwrap_err().message, error.message);
+    for (ns, message) in [
+        ("example", "invalid response"),
+        ("extras", "checked alias helper"),
+    ] {
+        config["rust"]["http"]["outputs"][0]["namespaces"] = json!([ns]);
+        let error = generate(backend, &model, &config, root).unwrap_err();
+        assert!(error.message.contains(message), "{error}");
+        let info = inspect(backend, &model, &config, root, "src/models");
+        assert_eq!(info.unwrap_err().message, error.message);
+    }
 }
 
 #[test]
