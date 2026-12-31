@@ -125,10 +125,13 @@ pub(crate) fn select(
     let mut renderer_ids = BTreeMap::new();
     let mut track = |dir: &Directory, artifacts: &[Artifact], variant: Option<&'static str>| {
         let mut client = variant;
-        for a in artifacts
+        let mut pages = artifacts
             .iter()
             .filter(|a| matches!(a.source, Source::Bundled))
-        {
+            .peekable();
+        // A deck that contributes only static files has no renderer to check.
+        pages.peek()?;
+        for a in pages {
             let page = variant.or_else(|| renderer?.client_variant(&a.template, &a.variant));
             renderer_ids.insert(a.id.clone(), page.unwrap_or_default());
             client = client.or(page);
@@ -145,26 +148,19 @@ pub(crate) fn select(
     };
     let (deck, primary) = client_deck(&dir, deck, get_variant)?;
     let mut outputs = deck.expand(&dir, role, &keys, true)?;
-    let primary = if bundled {
-        track(&dir, &outputs, primary)
-    } else {
-        None
-    };
+    let primary = track(&dir, &outputs, primary);
     let (added, secondary) = if let Some(path) = target["additionalTemplatesDirectory"].as_str() {
         let extra = Directory::locate(path, root, external, asset)?;
         let (deck, variant) = client_deck(&extra, extra.load()?, get_variant)?;
         let added = deck.expand(&extra, role, &keys, false)?;
-        // A custom variant importing only shared files keeps its own naming rules.
-        let client = if added.iter().any(|a| matches!(a.source, Source::Bundled)) {
-            track(&extra, &added, variant)
-        } else {
-            None
-        };
+        let client = track(&extra, &added, variant);
         (added, client)
     } else {
         (Vec::new(), None)
     };
-    let client = primary.or(secondary);
+    // An explicit transport selection also applies to a replacement deck
+    // that provides its own copies without any rendered Rust pages.
+    let client = primary.or(secondary).or(get_variant);
     if emit_models && client.is_none() && bundled && !is_models(&dir) {
         let models = Directory::Builtin(models_path.clone(), asset);
         let pages = models.load()?.expand(&models, "models", &keys, false)?;
@@ -241,6 +237,14 @@ mod tests {
                     match path {
                     "rust/src/http/client/outputs.json" => Some(b"{}"),
                     "custom/outputs.json" => Some(br#"{"variants":{"bindings":[]}}"#),
+                    "copy/outputs.json" => Some(br#"{"shared":[
+                        {"id":"replacement","overrides":"runtime","artifactKind":"src","template":"runtime.rs","outputPath":"runtime","binding":{"type":"once"}}
+                    ]}"#),
+                    "copy/runtime.rs" => Some(b"replacement"),
+                    "static/outputs.json" => Some(br#"{"shared":[
+                        {"id":"static","artifactKind":"src","template":"runtime.rs","outputPath":"runtime","binding":{"type":"once"}}
+                    ]}"#),
+                    "static/runtime.rs" => Some(b"static"),
                     "rust/src/http/models/outputs.json" => Some(br#"{"shared":[
                         {"id":"models","artifactKind":"src","template":"models/models.ssp","outputPath":"models","binding":{"type":"model"}},
                         {"id":"problem","artifactKind":"src","template":"problem.rs","outputPath":"problem","binding":{"type":"once"}}
@@ -271,6 +275,11 @@ mod tests {
         let appended = choose(&settings, json!(["runtime"]));
         assert_eq!(appended.outputs.len(), 1);
         assert_eq!(appended.renderer_variants, BTreeSet::from(["ureq.sync"]));
+        let mut copy_first = settings.clone();
+        copy_first["http"]["client"]["templateDirectory"] = "classpath:copy".into();
+        let replaced = choose(&copy_first, json!(["runtime", "client"]));
+        assert_eq!(replaced.outputs[0].id, "replacement");
+        assert_eq!(replaced.renderer_variants, appended.renderer_variants);
         let mut inferred = settings.clone();
         inferred["http"]["client"]
             .as_object_mut()
@@ -299,6 +308,11 @@ mod tests {
         assert_eq!(reused.outputs.len(), 1);
         assert_eq!(reused.outputs[0].id, "runtime");
         assert_eq!(reused.renderer_variants, BTreeSet::from(["ureq.sync"]));
+        settings["http"]["client"]["templateDirectory"] = "classpath:static".into();
+        let copies = choose(&settings, json!(["runtime", "models"]));
+        assert_eq!(copies.outputs.len(), 1);
+        assert_eq!(copies.outputs[0].id, "static");
+        assert!(copies.renderer_variants.is_empty());
 
         settings["http"]["client"]["templateDirectory"] = "classpath:rust/src/http/client".into();
         settings["http"]["client"]["additionalTemplatesDirectory"] =
