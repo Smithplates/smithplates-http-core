@@ -2,7 +2,10 @@
 use crate::{Lookup, planner::Target, settings};
 use serde_json::Value;
 pub use smithplates_codegen_core::deck::*;
-use std::{collections::BTreeSet, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 
 fn variants(target: &Value, key: &str) -> Vec<String> {
     let mut keys = vec![];
@@ -52,19 +55,23 @@ pub fn compose(
 pub(crate) struct Selection {
     pub outputs: Vec<Artifact>,
     pub bundled: bool,
-    pub validate_renderer: bool,
-    pub get_variant: Option<&'static str>,
+    pub renderer_variants: BTreeSet<&'static str>,
 }
 
-fn client_deck(dir: &Directory, deck: Deck, get_only: bool) -> Result<Deck, String> {
-    if get_only
+fn client_deck(
+    dir: &Directory,
+    deck: Deck,
+    get_variant: Option<&'static str>,
+) -> Result<(Deck, &'static str), String> {
+    if let Some(variant) = get_variant
         && let Directory::Builtin(path, asset) = dir
         && path == "rust/src/http/client"
     {
         let bytes = asset("rust/src/http/client/get.json").ok_or("missing Rust GET deck")?;
-        return serde_json::from_slice(bytes).map_err(|e| format!("get.json: {e}"));
+        let get = serde_json::from_slice(bytes).map_err(|e| format!("get.json: {e}"))?;
+        return Ok((get, variant));
     }
-    Ok(deck)
+    Ok((deck, ""))
 }
 
 pub(crate) fn select(
@@ -111,26 +118,26 @@ pub(crate) fn select(
     } else {
         None
     };
-    let deck = client_deck(&dir, deck, get_variant.is_some())?;
+    let (deck, primary) = client_deck(&dir, deck, get_variant)?;
     let mut outputs = deck.expand(&dir, role, &keys, true)?;
-    if emit_models && get_variant.is_none() && bundled {
+    if emit_models && primary.is_empty() && bundled {
         let models = Directory::Builtin(format!("{language}/src/http/models"), asset);
         outputs.extend(models.load()?.expand(&models, "models", &keys, false)?);
     }
     // Copies have no directory after expansion. Track their origin before
     // resolving replacements and filtering out the pages they accompany.
-    let mut renderer_ids = BTreeSet::new();
+    let mut renderer_ids = BTreeMap::new();
     if bundled {
-        renderer_ids.extend(outputs.iter().map(|a| a.id.clone()));
+        renderer_ids.extend(outputs.iter().map(|a| (a.id.clone(), primary)));
     }
     if let Some(path) = target["additionalTemplatesDirectory"].as_str() {
         let extra = Directory::locate(path, root, external, asset)?;
-        let added = client_deck(&extra, extra.load()?, get_variant.is_some())?
-            .expand(&extra, role, &keys, false)?;
+        let (deck, variant) = client_deck(&extra, extra.load()?, get_variant)?;
+        let added = deck.expand(&extra, role, &keys, false)?;
         // A custom variant can import just the shared files of another deck.
         // Only a matching renderer brings its naming rules with it.
         if added.iter().any(|a| matches!(a.source, Source::Bundled)) {
-            renderer_ids.extend(added.iter().map(|a| a.id.clone()));
+            renderer_ids.extend(added.iter().map(|a| (a.id.clone(), variant)));
         }
         outputs.extend(added);
     }
@@ -146,16 +153,21 @@ pub(crate) fn select(
         (context.check_override)(artifact, original)?;
         Ok(include(settings, original))
     })?;
-    let validate_renderer = if outputs.is_empty() {
-        bundled || !renderer_ids.is_empty()
+    let renderer_variants = if outputs.is_empty() {
+        renderer_ids
+            .into_values()
+            .chain(bundled.then_some(primary))
+            .collect()
     } else {
-        outputs.iter().any(|a| renderer_ids.contains(&a.id))
+        outputs
+            .iter()
+            .filter_map(|a| renderer_ids.get(&a.id).copied())
+            .collect()
     };
     Ok(Selection {
         outputs,
         bundled,
-        validate_renderer,
-        get_variant,
+        renderer_variants,
     })
 }
 
@@ -181,6 +193,9 @@ mod tests {
                 asset: |path| {
                     match path {
                     "rust/src/http/client/outputs.json" => Some(b"{}"),
+                    "rust/src/http/models/outputs.json" => Some(br#"{"shared":[
+                        {"id":"models","artifactKind":"src","template":"models/models.ssp","outputPath":"models","binding":{"type":"model"}}
+                    ]}"#),
                     "rust/src/http/client/get.json" | "alternate/outputs.json" =>
                         Some(br#"{"variants":{"ureq.sync":[
                             {"id":"sync","artifactKind":"src","template":"client.ssp","outputPath":"client","binding":{"type":"service"}},
@@ -197,7 +212,7 @@ mod tests {
         };
         let appended = choose(&settings, json!(["runtime"]));
         assert_eq!(appended.outputs.len(), 1);
-        assert!(appended.validate_renderer);
+        assert_eq!(appended.renderer_variants, BTreeSet::from(["ureq.sync"]));
         let mut inferred = settings.clone();
         inferred["http"]["client"]
             .as_object_mut()
@@ -210,7 +225,10 @@ mod tests {
         .unwrap();
         let from_default = choose(&inferred, json!(["client"]));
         assert_eq!(from_default.outputs[0].id, "sync");
-        assert_eq!(from_default.get_variant, Some("ureq.sync"));
+        assert_eq!(
+            from_default.renderer_variants,
+            BTreeSet::from(["ureq.sync"])
+        );
         settings["http"]["client"]["templateDirectory"] = "classpath:alternate".into();
         settings["http"]["client"]
             .as_object_mut()
@@ -218,7 +236,15 @@ mod tests {
             .remove("additionalTemplatesDirectory");
         let primary = choose(&settings, json!(["client"]));
         assert_eq!(primary.outputs[0].id, "sync");
-        assert!(primary.validate_renderer);
+        assert_eq!(primary.renderer_variants, BTreeSet::from([""]));
+
+        settings["http"]["client"]["templateDirectory"] = "classpath:rust/src/http/client".into();
+        settings["http"]["client"]["additionalTemplatesDirectory"] =
+            "classpath:rust/src/http/models".into();
+        let models = choose(&settings, json!(["models"]));
+        assert_eq!(models.renderer_variants, BTreeSet::from([""]));
+        let both = choose(&settings, json!(["client", "models"]));
+        assert_eq!(both.renderer_variants, BTreeSet::from(["", "ureq.sync"]));
     }
 
     #[test]
@@ -257,9 +283,13 @@ mod tests {
         let custom = selection(json!(["client"]));
         assert_eq!(custom.outputs.len(), 1);
         assert_eq!(custom.outputs[0].id, "final");
-        assert!(!custom.validate_renderer);
-        assert!(selection(json!(["runtime"])).validate_renderer);
-        assert!(selection(json!(["client", "runtime"])).validate_renderer);
-        assert!(selection(json!(["models"])).validate_renderer);
+        assert!(custom.renderer_variants.is_empty());
+        for targets in [
+            json!(["runtime"]),
+            json!(["client", "runtime"]),
+            json!(["models"]),
+        ] {
+            assert_eq!(selection(targets).renderer_variants, BTreeSet::from([""]));
+        }
     }
 }

@@ -128,8 +128,7 @@ impl Target<'_> {
                 let deck::Selection {
                     outputs,
                     bundled,
-                    validate_renderer,
-                    get_variant,
+                    renderer_variants,
                 } = deck::select(self, entry, role, emit_models)?;
                 if bundled {
                     emit_models = false;
@@ -150,16 +149,20 @@ impl Target<'_> {
                     section,
                     target,
                 };
-                if validate_renderer && let Some(backend) = self.backend {
+                if !renderer_variants.is_empty()
+                    && let Some(backend) = self.backend
+                {
                     let renderer = (backend.renderer)(model);
                     for service in &selected {
                         let package = plan.package(namespace(&service.id));
                         let mut view = plan.view(service, &package);
                         view.role = role;
-                        view.variant = get_variant.unwrap_or_default();
-                        renderer
-                            .validate(&view, programs)
-                            .map_err(|e| format!("{language}.http.outputs[{index}] {role}: {e}"))?;
+                        for &variant in &renderer_variants {
+                            view.variant = variant;
+                            renderer.validate(&view, programs).map_err(|e| {
+                                format!("{language}.http.outputs[{index}] {role}: {e}")
+                            })?;
+                        }
                     }
                 }
                 run(&plan, &outputs, self.backend, programs, result, inspect)
