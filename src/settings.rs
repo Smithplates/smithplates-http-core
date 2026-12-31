@@ -1,6 +1,6 @@
 //! HTTP settings for the bundled and custom language decks.
 use serde_json::{Value, json};
-pub use settings::{instrumented, java_entities};
+pub use settings::instrumented;
 use smithplates_codegen_core::settings::{self, Field::*, Language};
 mod selectors;
 #[cfg(test)]

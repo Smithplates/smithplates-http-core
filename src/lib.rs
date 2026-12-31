@@ -25,6 +25,11 @@ pub struct Backend {
 
 /// Render a bundled template after selection, validation and path checks.
 pub trait Renderer {
+    /// Supply a provider-specific naming strategy for the projection.
+    fn strategy(&self, _model: &Value) -> Result<Option<Strategy>, String> {
+        Ok(None)
+    }
+
     /// Identify a specialized client page reused by another classpath deck.
     /// Its copies share the same checks, and it supplies its own input types.
     fn client_variant(&self, _template: &str, _variant: &str) -> Option<&'static str> {

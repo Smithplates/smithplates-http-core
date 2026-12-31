@@ -38,17 +38,22 @@ impl Target<'_> {
 
     /// Resolve HTTP-specific names independently of any other output.
     pub fn strategy(&self) -> Result<Strategy> {
-        match self.language {
-            "python" => Strategy::python_http(self.model),
-            "java" if crate::settings::java_entities(self.settings) => {
-                let http = serde_json::json!({
-                    "http": self.settings["http"],
-                    "enableExternalTemplates": self.settings["enableExternalTemplates"]
-                });
-                Strategy::configured(self.language, &http, self.root)
-            }
-            _ => Strategy::configured(self.language, self.settings, self.root),
+        if let Some(backend) = self.backend
+            && let Some(strategy) = (backend.renderer)(self.model).strategy(self.model)?
+        {
+            return Ok(strategy);
         }
+        let bundled = matches!(self.language, "python" | "typescript" | "rust");
+        Strategy::configured(
+            self.language,
+            bundled,
+            self.settings["enableExternalTemplates"] == true,
+            &[
+                &self.settings["http"]["server"],
+                &self.settings["http"]["client"],
+            ],
+            self.root,
+        )
     }
 
     /// Validate the complete service set before any feature loads a page.
@@ -147,8 +152,7 @@ impl Target<'_> {
                 if let Some(renderer) = &renderer {
                     let validate = |service: &Service, models: &[String], variant: &str| {
                         let package = plan.package(namespace(&service.id));
-                        let mut view = plan.view(service, &package);
-                        view.role = role;
+                        let mut view = plan.view(service, &package, role);
                         view.models = models;
                         view.variant = variant;
                         renderer
