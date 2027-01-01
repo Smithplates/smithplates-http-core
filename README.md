@@ -27,6 +27,24 @@ Pin the same revision of this workspace and its shared code generation
 dependency in every language provider. Internal deck and planner helpers
 can change between revisions.
 
+## Model package
+
+This repository owns the three canonical HTTP trait models in `traits/models`
+and the embedded `smithplates-http-traits` crate. `scripts/model_package.py`
+stages the deterministic model-only `smithplates-http-models` assets, inventory
+and manifest without an executable or plugin:
+
+```sh
+python3 scripts/model_package.py stage /tmp/smithplates-http-models
+python3 scripts/model_package.py verify /tmp/smithplates-http-models
+python3 scripts/test_model_package.py
+```
+
+Package ownership, dependency order, version alignment and rollback are in
+[the model package guide](docs/model-package.md). Aggregate mirror and
+standalone provider prerequisite cutover remains in #272/#273/#278; this
+repository does not publish releases.
+
 ## Check
 
 The toolchain file selects Rust 1.101.0.
@@ -36,4 +54,5 @@ cargo fetch --locked
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --frozen -- -D warnings
 cargo test --workspace --frozen
+python3 scripts/test_model_package.py
 ```
