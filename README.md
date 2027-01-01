@@ -29,21 +29,22 @@ can change between revisions.
 
 ## Model package
 
-This repository owns the three canonical HTTP trait models in `traits/models`
-and the embedded `smithplates-http-traits` crate. `scripts/model_package.py`
-stages the deterministic model-only `smithplates-http-models` assets, inventory
-and manifest without an executable or plugin:
+`smithplates-http-traits` embeds the three canonical files in `traits/models/`.
+Use Python 3.11+ (standard library only) to stage `smithplates-http-models`
+locally. Use separate, new or empty directories for the two formats:
 
 ```sh
-python3 scripts/model_package.py stage /tmp/smithplates-http-models
-python3 scripts/model_package.py verify /tmp/smithplates-http-models
-python3 scripts/test_model_package.py
+out=$(mktemp -d)
+python3 scripts/model_package.py stage "$out/package"
+python3 scripts/model_package.py verify "$out/package"
+python3 scripts/model_package.py release "$out/upload"
 ```
 
-Package ownership, dependency order, version alignment and rollback are in
-[the model package guide](docs/model-package.md). Aggregate mirror and
-standalone provider prerequisite cutover remains in #272/#273/#278; this
-repository does not publish releases.
+`stage` and `verify` use the internal inventory and manifest. `release`
+writes only the models and registry v1 `rusty-smithy.json`. It publishes
+nothing. Standalone HTTP providers declare the model prerequisite
+`Smithplates/smithplates-http-core:v0.1.0`. See the
+[model package guide](docs/model-package.md) for dependencies and rollback.
 
 ## Check
 
